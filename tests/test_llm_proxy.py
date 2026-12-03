@@ -61,6 +61,7 @@ def active_provider(monkeypatch):
         "ANTHROPIC_BASE_URL",
         "CLAUDE_CODE_OAUTH_TOKEN",
         "OPENAI_API_KEY",
+        "DEEPSEEK_API_KEY",
         "AZURE_OPENAI_API_KEY",
         "AZURE_OPENAI_RESOURCE",
         "OPENSCIENTIST_LLM_PROXY_URL",
@@ -354,6 +355,15 @@ class TestCodexUpstream:
             StaticHeadersSigning({"authorization": "Bearer az-real"}),
         )
 
+    def test_deepseek_upstream(self, active_provider):
+        provider = active_provider(
+            OPENSCIENTIST_PROVIDER="deepseek", DEEPSEEK_API_KEY="sk-deepseek-real"
+        )
+        assert provider.llm_upstream() == LlmUpstream(
+            "https://api.deepseek.com",
+            StaticHeadersSigning({"authorization": "Bearer sk-deepseek-real"}),
+        )
+
     def test_ollama_upstream_is_keyless(self, active_provider):
         provider = active_provider(
             OPENSCIENTIST_PROVIDER="ollama", OLLAMA_BASE_URL="http://ollama:11434/v1"
@@ -451,6 +461,17 @@ class TestCodexProxiedEnv:
         assert env["AZURE_OPENAI_API_KEY"] == "job-1.tok"
         assert env["OPENSCIENTIST_LLM_PROXY_URL"] == "http://openscientist:8081"
         assert "az-real" not in env.values()
+
+    def test_deepseek_redirects(self, active_provider):
+        provider = active_provider(
+            OPENSCIENTIST_PROVIDER="deepseek", DEEPSEEK_API_KEY="sk-deepseek-real"
+        )
+        env = provider.proxied_container_env(
+            proxy_base_url="http://openscientist:8081", placeholder="job-1.tok"
+        )
+        assert env["DEEPSEEK_API_KEY"] == "job-1.tok"
+        assert env["OPENSCIENTIST_LLM_PROXY_URL"] == "http://openscientist:8081"
+        assert "sk-deepseek-real" not in env.values()
 
     def test_ollama_redirects(self, active_provider):
         provider = active_provider(
@@ -567,6 +588,23 @@ class TestCodexConfigRedirect:
         toml = provider.codex_config_overrides()
         assert 'base_url = "https://myres.openai.azure.com/openai/v1"' in toml
 
+    def test_deepseek_config_points_at_proxy(self, active_provider):
+        provider = active_provider(
+            OPENSCIENTIST_PROVIDER="deepseek",
+            DEEPSEEK_API_KEY="sk-deepseek-real",
+            OPENSCIENTIST_LLM_PROXY_URL="http://openscientist:8081",
+        )
+        joined = "\n".join(provider.codex_config_overrides())
+        assert "[model_providers.deepseek]" in joined
+        assert 'base_url = "http://openscientist:8081"' in joined
+        assert 'wire_api = "responses"' in joined
+
+    def test_deepseek_config_uses_real_base_without_proxy(self, active_provider):
+        provider = active_provider(
+            OPENSCIENTIST_PROVIDER="deepseek", DEEPSEEK_API_KEY="sk-deepseek-real"
+        )
+        assert 'base_url = "https://api.deepseek.com"' in provider.codex_config_overrides()
+
 
 class TestProxyBaseUrl:
     def test_default_and_override(self, monkeypatch):
@@ -628,6 +666,8 @@ class TestProxyForwarding:
             ("openai", "POST", "/responses"),
             ("openai", "POST", "/responses/compact"),
             ("azure-openai", "POST", "/responses"),
+            ("deepseek", "POST", "/responses"),
+            ("deepseek", "GET", "/models"),
             ("openai", "GET", "/models"),
             ("ollama", "POST", "/chat/completions"),
             ("vllm", "POST", "/chat/completions"),
@@ -679,6 +719,7 @@ class TestProxyForwarding:
         [
             ("anthropic", "/responses"),
             ("openai", "/v1/messages"),
+            ("deepseek", "/responses/compact"),
             (
                 "vertex",
                 "/projects/other/locations/us-east5/publishers/anthropic/models/m:rawPredict",
@@ -1524,6 +1565,10 @@ class TestAirgapPosture:
             AZURE_OPENAI_RESOURCE="r",
             OPENSCIENTIST_MODEL="d",
         )
+        assert p.airgap_egress().mode is AirgapEgress.PROXY
+
+    def test_deepseek_proxies(self, active_provider):
+        p = active_provider(OPENSCIENTIST_PROVIDER="deepseek", DEEPSEEK_API_KEY="sk-deepseek-real")
         assert p.airgap_egress().mode is AirgapEgress.PROXY
 
     def test_cborg_proxies(self, active_provider):

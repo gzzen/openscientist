@@ -268,6 +268,9 @@ def _endpoint_allowed(
             ("POST", "/responses/compact"),
             ("GET", "/models"),
         }
+    if provider_id == "deepseek":
+        # https://api-docs.deepseek.com/api/create-response
+        return (method, path) in {("POST", "/responses"), ("GET", "/models")}
     if provider_id in {"ollama", "vllm", "llamacpp", "github-copilot"}:
         # SelfHostedOpenAiWire.omp_model_catalog uses the OpenAI chat-completions API.
         return (method, path) in {("POST", "/chat/completions"), ("GET", "/models")}

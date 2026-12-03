@@ -46,6 +46,7 @@ AGENT_ENV_ALLOWLIST: frozenset[str] = frozenset(
         "CLOUD_ML_REGION",
         "CODEX_API_KEY",
         "DATABASE_URL",
+        "DEEPSEEK_API_KEY",
         "GCP_BILLING_ACCOUNT_ID",
         "JOB_DIR",
         "JOB_ID",
