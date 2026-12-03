@@ -20,6 +20,7 @@ _PROVIDER_CLASS_PATHS: dict[str, tuple[str, str]] = {
     "ollama": ("openscientist.providers.ollama", "OllamaProvider"),
     "vllm": ("openscientist.providers.vllm", "VllmProvider"),
     "llamacpp": ("openscientist.providers.llamacpp", "LlamaCppProvider"),
+    "deepseek": ("openscientist.providers.deepseek", "DeepSeekProvider"),
 }
 
 
@@ -48,9 +49,9 @@ def get_provider() -> Provider:
     """Get the configured provider from ``OPENSCIENTIST_PROVIDER``.
 
     Anthropic/CBORG/Vertex/Bedrock/Foundry are ClaudeCompatible,
-    OpenAI/Azure-OpenAI are CodexCompatible, and Ollama, vLLM and llama.cpp are
-    self-hosted OpenAiWireCompatible (omp only, not Codex backends). An unset
-    provider raises at startup.
+    OpenAI/Azure-OpenAI/DeepSeek are CodexCompatible, and Ollama, vLLM and
+    llama.cpp are self-hosted OpenAiWireCompatible (omp only, not Codex
+    backends). An unset provider raises at startup.
     """
     return provider_class(get_settings().provider.provider_id)()
 

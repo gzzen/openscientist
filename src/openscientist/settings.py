@@ -57,7 +57,8 @@ class ProviderSettings(BaseSettings):
         alias="OPENSCIENTIST_PROVIDER",
         description=(
             "Provider id (anthropic, cborg, vertex, bedrock, foundry, openai, "
-            "azure-openai, ollama, vllm, llamacpp). Required: there is no default provider."
+            "azure-openai, ollama, vllm, llamacpp, deepseek). Required: there is no "
+            "default provider."
         ),
     )
 
@@ -118,6 +119,12 @@ class ProviderSettings(BaseSettings):
         default=None,
         alias="OPENAI_API_KEY",
         description="API key for the OpenAI provider.",
+    )
+
+    deepseek_api_key: str | None = Field(
+        default=None,
+        alias="DEEPSEEK_API_KEY",
+        description="API key for the DeepSeek API.",
     )
 
     # Azure OpenAI Service as a Codex backend. OPENSCIENTIST_MODEL names the
@@ -363,7 +370,8 @@ class ProviderSettings(BaseSettings):
             raise ValueError(
                 "OPENSCIENTIST_PROVIDER is not set and there is no default "
                 "provider. Set OPENSCIENTIST_PROVIDER to one of: anthropic, "
-                "cborg, vertex, bedrock, foundry, openai, azure-openai, ollama, vllm, llamacpp."
+                "cborg, vertex, bedrock, foundry, openai, azure-openai, ollama, vllm, "
+                "llamacpp, deepseek."
             )
         return self
 
@@ -381,7 +389,8 @@ class ProviderSettings(BaseSettings):
         except ValueError:
             logger.warning(
                 "Provider config: Unknown provider %r. Valid options: anthropic, "
-                "cborg, vertex, bedrock, foundry, openai, azure-openai, ollama, vllm, llamacpp.",
+                "cborg, vertex, bedrock, foundry, openai, azure-openai, ollama, vllm, "
+                "llamacpp, deepseek.",
                 self.provider_id,
             )
             return self

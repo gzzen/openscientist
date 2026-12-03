@@ -542,6 +542,16 @@ class TestStatsBadgesHypotheses:
         assert self._badge_value(badges, "Provider") == "Azure OpenAI Service"
         assert self._get_badge(badges, "Model") is None
 
+    def test_deepseek_job_shows_codex_provider_and_model(self) -> None:
+        from openscientist.webapp_components.pages.job_detail.timeline import _stats_badges
+
+        badges = _stats_badges(
+            self._make_job(llm_provider="deepseek", llm_model="deepseek-flash"), lit_count=0
+        )
+        assert self._badge_value(badges, "Agent") == "Codex"
+        assert self._badge_value(badges, "Provider") == "DeepSeek API"
+        assert self._badge_value(badges, "Model") == "deepseek-flash"
+
     def test_ollama_job_shows_omp_and_ollama_provider(self) -> None:
         from openscientist.webapp_components.pages.job_detail.timeline import _stats_badges
 

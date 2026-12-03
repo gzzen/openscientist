@@ -16,6 +16,7 @@ from openscientist.agent.factory import (
 from openscientist.providers import provider_class, provider_ids
 from openscientist.providers.anthropic import AnthropicProvider
 from openscientist.providers.base import CostInfo, Provider
+from openscientist.providers.deepseek import DeepSeekProvider
 from tests.helpers import StubClaudeProvider as _ClaudeStub
 
 
@@ -56,6 +57,7 @@ def test_registry_maps_known_ids() -> None:
         "ollama",
         "vllm",
         "llamacpp",
+        "deepseek",
     }
 
 
@@ -92,6 +94,10 @@ def test_openai_registered_for_codex() -> None:
     from openscientist.providers.openai import OpenAIDirectProvider
 
     assert provider_class("openai") is OpenAIDirectProvider
+
+
+def test_deepseek_registered_for_codex() -> None:
+    assert provider_class("deepseek") is DeepSeekProvider
 
 
 def test_factory_imports_without_codex_sdk() -> None:

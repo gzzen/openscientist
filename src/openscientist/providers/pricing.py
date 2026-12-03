@@ -40,6 +40,27 @@ _CACHE_WRITE_1H_KEYS = ("cache_creation_input_token_cost_above_1hr",)
 _cache: dict[str, Any] = {}
 _cache_fetched_at: float = 0.0
 
+# Models that the public litellm table can lag behind. Remote entries take
+# precedence, so this only guarantees that a newly supported API model remains
+# priceable and cannot silently bypass budget enforcement. DeepSeek publishes
+# peak and off-peak rates; the peak rates below are the conservative fallback.
+_LOCAL_PRICING: dict[str, Any] = {
+    "deepseek-flash": {
+        "max_input_tokens": 1_048_576,
+        "max_output_tokens": 393_216,
+        "input_cost_per_token": 0.3e-6,
+        "output_cost_per_token": 1.2e-6,
+        "input_cost_per_token_cache_hit": 0.006e-6,
+    },
+    "deepseek-v4-pro": {
+        "max_input_tokens": 1_048_576,
+        "max_output_tokens": 393_216,
+        "input_cost_per_token": 1.32e-6,
+        "output_cost_per_token": 3.96e-6,
+        "input_cost_per_token_cache_hit": 0.044e-6,
+    },
+}
+
 
 def _get_litellm_pricing() -> dict[str, Any]:
     """Fetch (and cache for 24h) the litellm model pricing database."""
@@ -49,13 +70,13 @@ def _get_litellm_pricing() -> dict[str, Any]:
     try:
         resp = requests.get(_LITELLM_PRICING_URL, timeout=10)
         resp.raise_for_status()
-        _cache = resp.json()
+        _cache = {**_LOCAL_PRICING, **resp.json()}
         _cache_fetched_at = time.monotonic()
         logger.debug("Fetched litellm pricing database (%d entries)", len(_cache))
     except Exception as e:
         logger.warning("Failed to fetch litellm pricing database: %s", e)
         if not _cache:
-            _cache = _FALLBACK_PRICING
+            _cache = {**_LOCAL_PRICING, **_FALLBACK_PRICING}
     return _cache
 
 

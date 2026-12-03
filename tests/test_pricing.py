@@ -16,11 +16,12 @@ import pytest
 import requests
 
 from openscientist.models import normalize_model_name
-from openscientist.providers import provider_class, provider_ids
+from openscientist.providers import pricing, provider_class, provider_ids
 from openscientist.providers.base import ClaudeCompatible
 from openscientist.providers.pricing import (
     _FALLBACK_PRICING,
     _LITELLM_PRICING_URL,
+    _LOCAL_PRICING,
     estimate_cost_usd,
 )
 from openscientist.settings import get_settings
@@ -39,6 +40,17 @@ def _patched(entry: dict[str, float] | None = None) -> AbstractContextManager[An
         "openscientist.providers.pricing._get_litellm_pricing",
         return_value={"m": entry if entry is not None else _ENTRY},
     )
+
+
+class _JSONResponse:
+    def __init__(self, payload: dict[str, Any]):
+        self._payload = payload
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> dict[str, Any]:
+        return self._payload
 
 
 def test_every_billed_bucket_is_priced() -> None:
@@ -182,6 +194,34 @@ def test_unknown_model_warns_rather_than_silently_returning_zero(
     with _patched(), caplog.at_level(logging.WARNING):
         assert estimate_cost_usd("not-a-model", 1_000_000, 1_000_000) == 0.0
     assert "No pricing entry" in caplog.text
+
+
+def test_local_deepseek_prices_fill_remote_catalog_gaps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A current API model must remain priceable when litellm has not caught up."""
+    monkeypatch.setattr(pricing, "_cache", {})
+    monkeypatch.setattr(pricing, "_cache_fetched_at", 0.0)
+    monkeypatch.setattr(pricing.requests, "get", lambda *args, **kwargs: _JSONResponse({}))
+
+    catalog = pricing._get_litellm_pricing()
+
+    assert catalog["deepseek-flash"] == _LOCAL_PRICING["deepseek-flash"]
+    assert catalog["deepseek-v4-pro"] == _LOCAL_PRICING["deepseek-v4-pro"]
+
+
+def test_remote_price_overrides_the_local_deepseek_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    remote = {
+        "deepseek-flash": {
+            "input_cost_per_token": 1e-6,
+            "output_cost_per_token": 2e-6,
+        }
+    }
+    monkeypatch.setattr(pricing, "_cache", {})
+    monkeypatch.setattr(pricing, "_cache_fetched_at", 0.0)
+    monkeypatch.setattr(pricing.requests, "get", lambda *args, **kwargs: _JSONResponse(remote))
+
+    assert pricing._get_litellm_pricing()["deepseek-flash"] == remote["deepseek-flash"]
 
 
 def test_bedrock_and_vertex_suffixes_normalise_to_litellm_keys() -> None:
