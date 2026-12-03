@@ -129,3 +129,29 @@ def test_azure_openai_refuses_a_dated_api_version_from_an_existing_env_file():
     )
     assert len(errors) == 1
     assert "AZURE_OPENAI_API_VERSION" in errors[0]
+
+
+def test_deepseek_requires_a_key_and_defaults_its_model(monkeypatch):
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    cls = provider_class("deepseek")
+    assert cls.setup_answers_errors("deepseek", {}) == [
+        "DEEPSEEK_API_KEY is required for the DeepSeek provider."
+    ]
+    assert cls.setup_answers_errors("deepseek", {"DEEPSEEK_API_KEY": "sk-deepseek"}) == []
+    assert (
+        cls.setup_answers_errors(
+            "deepseek",
+            {"DEEPSEEK_API_KEY": "sk-deepseek", "OPENSCIENTIST_MODEL": "deepseek-v4-pro"},
+        )
+        == []
+    )
+
+
+def test_deepseek_refuses_a_retired_or_foreign_model():
+    cls = provider_class("deepseek")
+    for model in ("deepseek-chat", "gpt-4o"):
+        errors = cls.setup_answers_errors(
+            "deepseek", {"DEEPSEEK_API_KEY": "sk-deepseek", "OPENSCIENTIST_MODEL": model}
+        )
+        assert errors
+        assert all("OPENSCIENTIST_MODEL" in error for error in errors)

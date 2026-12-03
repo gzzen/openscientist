@@ -206,6 +206,25 @@ def test_anthropic_live_check_surfaces_the_error_without_the_secret(monkeypatch)
     assert "sk-secret-123" not in result.detail
 
 
+def test_deepseek_live_check_reads_the_model_listing(monkeypatch):
+    seen: dict[str, object] = {}
+
+    def get(url: str, *, headers: dict[str, str], timeout: int) -> _FakeResponse:
+        seen.update(url=url, headers=headers, timeout=timeout)
+        return _FakeResponse(200, {"data": [{"id": "deepseek-flash"}, {"id": "deepseek-v4-pro"}]})
+
+    monkeypatch.setattr("requests.get", get)
+    result = provider_class("deepseek").live_check(
+        "deepseek", {"DEEPSEEK_API_KEY": "sk-deepseek-secret"}
+    )
+
+    assert result.ok
+    assert "2 models" in result.detail
+    assert seen["url"] == "https://api.deepseek.com/models"
+    assert seen["headers"] == {"authorization": "Bearer sk-deepseek-secret"}
+    assert "sk-deepseek-secret" not in result.detail
+
+
 def test_a_failed_listing_shows_the_providers_reason(monkeypatch):
     # Azure's answer to a dated api-version on the v1 surface.
     reason = {"error": {"code": "BadRequest", "message": "API version not supported"}}
