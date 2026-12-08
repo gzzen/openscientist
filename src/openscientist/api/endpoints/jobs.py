@@ -1,5 +1,7 @@
 """Job management endpoints."""
 
+from __future__ import annotations
+
 import asyncio
 import logging
 import tempfile
@@ -19,7 +21,7 @@ from fastapi import (
 )
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
@@ -30,12 +32,18 @@ from openscientist.admin_settings import costs_visible, current_admin_settings, 
 from openscientist.api.auth import get_current_user_from_api_key
 from openscientist.api.utils import parse_uuid
 from openscientist.artifact_packager import create_artifacts_zip_file
-from openscientist.database.models import Administrator, Job, User
+from openscientist.database.models import Administrator, Job, JobShare, User
 from openscientist.database.rls import set_current_user
 from openscientist.database.session import get_session
+from openscientist.exceptions import BudgetExceededError
 from openscientist.file_loader import FileTooBigError, validate_uploaded_file
 from openscientist.job.types import JobStatus
 from openscientist.job_manager import JobManager
+from openscientist.peer_review.reviewer import (
+    REVIEW_REPORT_FILENAME,
+    generate_job_review,
+    read_review_metadata,
+)
 from openscientist.report.download import report_download_response
 from openscientist.share_service import set_job_public, viewer_has_direct_access
 from openscientist.upload_limits import MAX_UPLOAD_FILES_PER_REQUEST
@@ -85,6 +93,31 @@ class JobCreate(BaseModel):
         False,
         description="Whether to enable hypothesis tracking and testing tools for this job",
     )
+    peer_review_enabled: bool = Field(
+        False,
+        description="Run staged peer review and review-driven revision after discovery",
+    )
+    peer_review_literature_rounds: int = Field(
+        1,
+        ge=1,
+        le=3,
+        description="Literature retrieval rounds used by peer review",
+    )
+    peer_review_qa_pairs_per_criterion: int = Field(
+        2,
+        ge=1,
+        le=5,
+        description="Q&A pairs generated for each review criterion",
+    )
+    peer_review_iterations: int | None = Field(
+        None,
+        ge=1,
+        le=5,
+        description=(
+            "Maximum review-driven revision turns. Omitted, the lesser of 3 and "
+            "the admin iteration cap is used."
+        ),
+    )
     investigation_mode: str = Field(
         "autonomous",
         description="Investigation mode: 'autonomous' or 'coinvestigate'",
@@ -102,6 +135,12 @@ class JobCreate(BaseModel):
         description="Crystal space group",
         examples=["P212121"],
     )
+
+    @model_validator(mode="after")
+    def _peer_review_requires_hypotheses(self) -> JobCreate:
+        if self.peer_review_enabled and not self.use_hypotheses:
+            raise ValueError("peer_review_enabled requires use_hypotheses=true")
+        return self
 
 
 class JobResponse(BaseModel):
@@ -127,6 +166,17 @@ class JobResponse(BaseModel):
         None, description="Why a completed job stopped early at a budget limit, if it did"
     )
     is_public: bool = Field(False, description="Whether any signed-in user can read this job")
+    use_hypotheses: bool = Field(False, description="Whether hypothesis tracking is enabled")
+    peer_review_enabled: bool = Field(False, description="Whether peer review is enabled")
+    peer_review_literature_rounds: int = Field(
+        1, description="Configured peer-review literature rounds"
+    )
+    peer_review_qa_pairs_per_criterion: int = Field(
+        2, description="Configured Q&A pairs per review criterion"
+    )
+    peer_review_iterations: int = Field(
+        3, description="Maximum configured review-driven revision turns"
+    )
 
 
 class JobListResponse(BaseModel):
@@ -150,6 +200,15 @@ class JobStatusResponse(BaseModel):
     stop_note: str | None = Field(
         None, description="Why a completed job stopped early at a budget limit, if it did"
     )
+
+
+class JobReviewResponse(BaseModel):
+    id: str = Field(..., description="Job ID")
+    status: str = Field(..., description="Job status")
+    review_available: bool = Field(..., description="Whether the reviewer report exists")
+    filename: str | None = Field(None, description="Reviewer report filename")
+    size_bytes: int | None = Field(None, description="Reviewer report size in bytes")
+    tool_calls: int | None = Field(None, description="Tool calls used by the reviewer")
 
 
 class JobDetailResponse(JobResponse):
@@ -182,6 +241,11 @@ class _JobResponseFields(TypedDict):
     queue_reason: str | None
     stop_note: str | None
     is_public: bool
+    use_hypotheses: bool
+    peer_review_enabled: bool
+    peer_review_literature_rounds: int
+    peer_review_qa_pairs_per_criterion: int
+    peer_review_iterations: int
 
 
 class JobVisibilityUpdate(BaseModel):
@@ -209,6 +273,35 @@ async def get_job_by_id(
     stmt = select(Job).where(Job.id == job_uuid)
     result = await session.execute(stmt)
     return result.scalar_one_or_none()
+
+
+async def _can_generate_review(job: Job, user: User, session: AsyncSession) -> bool:
+    if job.owner_id == user.id:
+        return True
+    await set_current_user(session, user.id)
+    permission = await session.scalar(
+        select(JobShare.permission_level).where(
+            JobShare.job_id == job.id,
+            JobShare.shared_with_user_id == user.id,
+        )
+    )
+    return permission == "edit"
+
+
+def _review_response_for_job(
+    job: Job, job_dir: Path, *, tool_calls: int | None = None
+) -> JobReviewResponse:
+    metadata = read_review_metadata(job_dir)
+    size = metadata.get("size_bytes")
+    filename = metadata.get("filename")
+    return JobReviewResponse(
+        id=str(job.id),
+        status=job.status,
+        review_available=bool(metadata.get("available")),
+        filename=filename if isinstance(filename, str) else None,
+        size_bytes=size if isinstance(size, int) else None,
+        tool_calls=tool_calls,
+    )
 
 
 def _get_job_manager() -> JobManager:
@@ -252,6 +345,13 @@ def _job_response_fields(job: Job, show_costs: bool) -> _JobResponseFields:
         "queue_reason": job.queue_reason if show_costs else hide_cost_amounts(job.queue_reason),
         "stop_note": job.stop_note if show_costs else hide_cost_amounts(job.stop_note),
         "is_public": job.is_public,
+        "use_hypotheses": bool(getattr(job, "use_hypotheses", False)),
+        "peer_review_enabled": bool(getattr(job, "peer_review_enabled", False)),
+        "peer_review_literature_rounds": int(getattr(job, "peer_review_literature_rounds", 1)),
+        "peer_review_qa_pairs_per_criterion": int(
+            getattr(job, "peer_review_qa_pairs_per_criterion", 2)
+        ),
+        "peer_review_iterations": int(getattr(job, "peer_review_iterations", 3)),
     }
 
 
@@ -478,6 +578,14 @@ async def create_job(
     try:
         with tempfile.TemporaryDirectory(prefix="openscientist_api_upload_") as upload_tmp:
             admin = await current_admin_settings()
+            revision_cap = min(5, admin.max_iterations)
+            peer_review_iterations = (
+                min(3, admin.max_iterations)
+                if job_data.peer_review_iterations is None
+                else job_data.peer_review_iterations
+            )
+            if job_data.peer_review_enabled and peer_review_iterations > revision_cap:
+                raise ValueError(f"Peer review may run at most {revision_cap} revision turns")
             data_files = await _persist_uploaded_files(
                 upload_files, Path(upload_tmp), admin.max_file_size_mb * 1024 * 1024
             )
@@ -498,6 +606,10 @@ async def create_job(
                 description=job_data.description,
                 pdb_code=job_data.pdb_code,
                 space_group=job_data.space_group,
+                peer_review_enabled=job_data.peer_review_enabled,
+                peer_review_literature_rounds=job_data.peer_review_literature_rounds,
+                peer_review_qa_pairs_per_criterion=(job_data.peer_review_qa_pairs_per_criterion),
+                peer_review_iterations=peer_review_iterations,
             )
         logger.info("Created job %s for user %s", job_uuid, user.email)
     except FileTooBigError as e:
@@ -661,6 +773,28 @@ async def cancel_job(
     logger.info("Cancelled job %s for user %s", job.id, user.email)
 
 
+@router.post("/{job_id}/retry", status_code=status.HTTP_202_ACCEPTED)
+async def retry_job(
+    job_id: str,
+    user: User = CURRENT_USER_DEP,
+    session: AsyncSession = SESSION_DEP,
+) -> Response:
+    """Resume a failed peer review from its first incomplete stage."""
+    job = await get_job_by_id(job_id, user, session)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found or access denied")
+    if not await _can_generate_review(job, user, session):
+        raise HTTPException(
+            status_code=403,
+            detail="Only job owners and shared editors can retry peer review",
+        )
+    try:
+        await _get_job_manager().retry_peer_review(str(job.id))
+    except (ValueError, BudgetExceededError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return Response(status_code=status.HTTP_202_ACCEPTED)
+
+
 @router.put("/{job_id}/visibility", response_model=JobDetailResponse)
 async def update_job_visibility(
     job_id: str,
@@ -712,6 +846,108 @@ async def download_report(
 
     public_reader = not await viewer_has_direct_access(session, job, user.id)
     return await report_download_response(job_dir, download_label, public_reader=public_reader)
+
+
+def _read_review_report(job_dir: Path) -> bytes | None:
+    from openscientist.job_files import read_job_file_bytes
+
+    return read_job_file_bytes(job_dir, REVIEW_REPORT_FILENAME, max_size=10 * 1024 * 1024)
+
+
+@router.get("/{job_id}/review-summary")
+async def download_review_summary(
+    job_id: str,
+    user: User = CURRENT_USER_DEP,
+    session: AsyncSession = SESSION_DEP,
+) -> Response:
+    """Download the public-safe summary of peer review and revision."""
+    from openscientist.job_files import read_job_file_text
+    from openscientist.peer_review.artifacts import REVIEW_SUMMARY
+
+    job = await get_job_by_id(job_id, user, session)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found or access denied")
+    if not job.peer_review_enabled:
+        raise HTTPException(status_code=404, detail="Review summary not found")
+    content = await run_in_threadpool(
+        read_job_file_text,
+        _get_jobs_dir() / str(job.id),
+        REVIEW_SUMMARY,
+        max_size=2 * 1024 * 1024,
+    )
+    if content is None:
+        raise HTTPException(status_code=404, detail="Review summary not found")
+    return Response(
+        content,
+        media_type="text/markdown",
+        headers={
+            "Content-Disposition": f'attachment; filename="{job.id}_{REVIEW_SUMMARY}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/{job_id}/review")
+async def download_review(
+    job_id: str,
+    user: User = CURRENT_USER_DEP,
+    session: AsyncSession = SESSION_DEP,
+) -> Response:
+    """Download the generated reviewer report for a completed job."""
+    job = await get_job_by_id(job_id, user, session)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found or access denied")
+    if not await viewer_has_direct_access(session, job, user.id):
+        raise HTTPException(status_code=404, detail="Reviewer report not found")
+    content = await run_in_threadpool(_read_review_report, _get_jobs_dir() / str(job.id))
+    if content is None:
+        raise HTTPException(status_code=404, detail="Reviewer report not found")
+    label = (job.short_title or job.research_question[:50]).replace(" ", "_")
+    return Response(
+        content,
+        media_type="text/markdown",
+        headers={
+            "Content-Disposition": f'attachment; filename="{label}_{REVIEW_REPORT_FILENAME}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.post("/{job_id}/review", response_model=JobReviewResponse)
+async def create_review(
+    job_id: str,
+    user: User = CURRENT_USER_DEP,
+    session: AsyncSession = SESSION_DEP,
+) -> JobReviewResponse:
+    """Generate or regenerate a one-shot reviewer report for a completed job."""
+    job = await get_job_by_id(job_id, user, session)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found or access denied")
+    if not await _can_generate_review(job, user, session):
+        raise HTTPException(
+            status_code=403,
+            detail="Only job owners and shared editors can generate a reviewer report",
+        )
+    if job.status != JobStatus.COMPLETED.value:
+        raise HTTPException(status_code=400, detail="Review is only available for completed jobs")
+    if job.peer_review_enabled:
+        raise HTTPException(
+            status_code=409,
+            detail="Peer-reviewed jobs use the Review tab's retry action",
+        )
+    job_dir = _get_jobs_dir() / str(job.id)
+    try:
+        result = await generate_job_review(
+            job_id=str(job.id),
+            job_dir=job_dir,
+            research_question=job.research_question,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        logger.exception("Reviewer generation failed for job %s", job.id)
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return _review_response_for_job(job, job_dir, tool_calls=result.tool_calls)
 
 
 @router.get("/{job_id}/artifacts")

@@ -103,6 +103,8 @@ def _withheld_from_public(parts: tuple[str, ...]) -> bool:
     public never receives."""
     if parts[0] in PUBLIC_WITHHELD_DIRS:
         return True
+    if parts[0] == ".brain":
+        return True
     if len(parts) == 1:
         return parts[0] in PERSISTED_REPORT_FILES or parts[0] in (
             ITERATION_LOG_FILE,

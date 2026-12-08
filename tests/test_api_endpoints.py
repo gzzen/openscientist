@@ -938,6 +938,11 @@ class TestJobEndpoints:
                         "description": "Created via REST API",
                         "research_question": "What is the structure of protein X?",
                         "max_iterations": 5,
+                        "use_hypotheses": True,
+                        "peer_review_enabled": True,
+                        "peer_review_literature_rounds": 2,
+                        "peer_review_qa_pairs_per_criterion": 4,
+                        "peer_review_iterations": 3,
                         "investigation_mode": "autonomous",
                     },
                     headers={"Authorization": f"Bearer {full_key}"},
@@ -949,6 +954,12 @@ class TestJobEndpoints:
         assert data["short_title"] == "API Created Job"
         assert data["status"] == "pending"
         mock_job_manager.create_job.assert_called_once()
+        called_kwargs = mock_job_manager.create_job.call_args.kwargs
+        assert called_kwargs["use_hypotheses"] is True
+        assert called_kwargs["peer_review_enabled"] is True
+        assert called_kwargs["peer_review_literature_rounds"] == 2
+        assert called_kwargs["peer_review_qa_pairs_per_criterion"] == 4
+        assert called_kwargs["peer_review_iterations"] == 3
 
     @pytest.mark.asyncio
     async def test_create_job_accepts_multipart_with_uploaded_files(
@@ -1032,6 +1043,10 @@ class TestJobEndpoints:
                         "research_question": "How does uploaded data affect output?",
                         "max_iterations": "7",
                         "use_hypotheses": "true",
+                        "peer_review_enabled": "true",
+                        "peer_review_literature_rounds": "3",
+                        "peer_review_qa_pairs_per_criterion": "5",
+                        "peer_review_iterations": "2",
                         "investigation_mode": "coinvestigate",
                     },
                     files=[
@@ -1046,6 +1061,10 @@ class TestJobEndpoints:
         called_kwargs = mock_job_manager.create_job.call_args.kwargs
         assert called_kwargs["max_iterations"] == 7
         assert called_kwargs["use_hypotheses"] is True
+        assert called_kwargs["peer_review_enabled"] is True
+        assert called_kwargs["peer_review_literature_rounds"] == 3
+        assert called_kwargs["peer_review_qa_pairs_per_criterion"] == 5
+        assert called_kwargs["peer_review_iterations"] == 2
         assert called_kwargs["investigation_mode"] == "coinvestigate"
         assert captured_uploads["names"] == ["dataset.csv", "notes.txt"]
         assert captured_uploads["contents"] == ["a,b\n1,2\n", "hello\n"]

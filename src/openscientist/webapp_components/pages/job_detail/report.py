@@ -11,12 +11,13 @@ from nicegui.events import ValueChangeEventArguments
 
 from openscientist.artifact_packager import MAX_ARTIFACT_FILE_SIZE_BYTES
 from openscientist.auth import is_current_user_admin
-from openscientist.job.types import JobStatus
+from openscientist.job.types import FailedPhase, JobStatus
 from openscientist.job_files import (
     job_file_exists,
     read_job_file_text,
     try_open_job_file,
 )
+from openscientist.peer_review.artifacts import PRE_REVIEW_REPORT
 from openscientist.webapp_components.components.agent_markdown import render_agent_markdown
 from openscientist.webapp_components.components.badges import transform_pmid_references
 from openscientist.webapp_components.components.banners import render_alert_banner
@@ -90,8 +91,9 @@ def _confirm_regenerate_report(context: _JobDetailContext) -> None:
 
 def _render_report_actions(context: _JobDetailContext, report_path: Path, pdf_path: Path) -> None:
     with ui.row().classes("w-full justify-end mb-4 gap-2"):
-        if job_file_exists(context.job_dir, report_path.name) or (
-            context.direct_access and job_file_exists(context.job_dir, pdf_path.name)
+        if report_path.name == "final_report.md" and (
+            job_file_exists(context.job_dir, report_path.name)
+            or (context.direct_access and job_file_exists(context.job_dir, pdf_path.name))
         ):
             ui.button(
                 "Download PDF",
@@ -250,19 +252,44 @@ def _render_missing_report_state(context: _JobDetailContext) -> None:
 def _render_report_tab(context: _JobDetailContext, tabs: ui.tabs, report_tab: ui.tab) -> None:
     report_path = context.job_dir / "final_report.md"
     pdf_path = context.job_dir / "final_report.pdf"
+    preserved_path = (
+        context.job_dir / PRE_REVIEW_REPORT if getattr(context, "direct_access", False) else None
+    )
+    preserved_available = preserved_path is not None and job_file_exists(
+        context.job_dir, PRE_REVIEW_REPORT
+    )
 
-    # Only show the report when the job completed. The agent may write
-    # final_report.md mid-run, but it is not ready for display until the
-    # orchestrator marks the job completed.
-    if context.job_info.status is not JobStatus.COMPLETED:
+    can_show_preserved = getattr(context.job_info, "peer_review_enabled", False) and (
+        context.job_info.status in (JobStatus.REVIEWING, JobStatus.REVISING)
+        or (
+            context.job_info.status is JobStatus.FAILED
+            and context.job_info.failed_phase
+            in (FailedPhase.REVIEW, FailedPhase.REVISION, FailedPhase.REPORT)
+        )
+    )
+    if context.job_info.status is not JobStatus.COMPLETED and not (
+        can_show_preserved and preserved_available
+    ):
         _render_missing_report_state(context)
         return
+
+    if can_show_preserved and preserved_available:
+        assert preserved_path is not None
+        render_alert_banner(
+            title="Showing the preserved pre-review report",
+            message=(
+                "The revised report is not yet available. This is the report produced "
+                "before peer review and revision."
+            ),
+            severity="info",
+        )
+        report_path = preserved_path
 
     if job_file_exists(context.job_dir, report_path.name):
         _render_report_actions(context, report_path, pdf_path)
         # Prefer HTML report (with embedded figures) over raw markdown, when
         # the report route can serve it.
-        if _report_html_available(context.job_dir):
+        if report_path.name == "final_report.md" and _report_html_available(context.job_dir):
             _render_report_html_iframe(context.job_dir, tabs, report_tab)
         else:
             _render_lazy_markdown_report(tabs, report_tab, report_path)

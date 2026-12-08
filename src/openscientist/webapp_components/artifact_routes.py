@@ -61,6 +61,30 @@ def _sandboxed(policy: str) -> dict[str, str]:
     return {"Content-Security-Policy": policy, "X-Content-Type-Options": "nosniff"}
 
 
+def _review_download(job: Job, job_dir: Path, public_reader: bool) -> Response:
+    """Serve the public summary or the direct viewer's one-shot review."""
+    from openscientist.peer_review.artifacts import REVIEW_SUMMARY
+    from openscientist.peer_review.reviewer import REVIEW_REPORT_FILENAME
+
+    if job.peer_review_enabled:
+        name = REVIEW_SUMMARY
+    elif public_reader:
+        raise HTTPException(status_code=404, detail="Review not found")
+    else:
+        name = REVIEW_REPORT_FILENAME
+    text = read_job_file_text(job_dir, name, max_size=MAX_ARTIFACT_FILE_SIZE_BYTES)
+    if text is None:
+        raise HTTPException(status_code=404, detail="Review not found")
+    return Response(
+        text,
+        media_type="text/markdown",
+        headers={
+            "Content-Disposition": f'attachment; filename="{job.id}_{name}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 async def _visible_job(job_id: str, user: User, session: AsyncSession) -> tuple[Job, Path]:
     """The job ``job_id`` and its directory when ``user`` may see it, else 404."""
     await set_current_user(session, user.id)
@@ -155,6 +179,17 @@ async def job_report_pdf(
         public_reader=public_reader,
         run_environment=run_environment_text(job.version_info),
     )
+
+
+@router.get("/{job_id}/review.md")
+async def download_review_summary(
+    job_id: str,
+    user: User = CURRENT_SESSION_USER_DEP,
+    session: AsyncSession = SESSION_DEP,
+) -> Response:
+    job, job_dir = await _visible_job(job_id, user, session)
+    public_reader = not await viewer_has_direct_access(session, job, user.id)
+    return await run_in_threadpool(_review_download, job, job_dir, public_reader)
 
 
 def _report_html(

@@ -12,7 +12,7 @@ from sqlalchemy import select
 from openscientist.database.models.job import Job as JobModel
 from openscientist.database.models.job_data_file import JobDataFile
 from openscientist.database.session import thread_safe_user_session
-from openscientist.job.types import JobStatus, completed_iterations
+from openscientist.job.types import FailedPhase, JobStatus, completed_iterations
 from openscientist.job_files import list_job_files
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.knowledge_state_db import (
@@ -28,13 +28,31 @@ ActionCounts = dict[int, dict[str, int]]
 logger = logging.getLogger(__name__)
 
 
-def _report_tab_tooltip(status: JobStatus) -> str | None:
+def _report_tab_tooltip(
+    status: JobStatus,
+    failed_phase: FailedPhase | None = None,
+    *,
+    peer_review_enabled: bool = False,
+) -> str | None:
     """The tooltip of a disabled Report tab, or None when the tab is enabled.
 
     The report renders for completed jobs only, and a failed job has no
     report to show.
     """
     if status is JobStatus.COMPLETED:
+        return None
+    if peer_review_enabled and status in (JobStatus.REVIEWING, JobStatus.REVISING):
+        return None
+    if (
+        peer_review_enabled
+        and status is JobStatus.FAILED
+        and failed_phase
+        in (
+            FailedPhase.REVIEW,
+            FailedPhase.REVISION,
+            FailedPhase.REPORT,
+        )
+    ):
         return None
     if status is JobStatus.FAILED:
         return "The job failed, so it has no report."

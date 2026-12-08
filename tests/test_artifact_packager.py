@@ -111,6 +111,29 @@ class TestCreateArtifactsZipFile:
         for name in _EXCLUDE_DIRS:
             assert not any(n == name or n.startswith(f"{name}/") for n in names), name
 
+    def test_public_archive_withholds_all_review_working_state(self, tmp_path):
+        brain = tmp_path / ".brain"
+        brain.mkdir()
+        (brain / "session.json").write_text('{"issues": ["private"]}')
+        raw = brain / "raw"
+        raw.mkdir()
+        (raw / "01_structured_summary.md").write_text("private")
+        (tmp_path / "review_summary.md").write_text("# Public review summary")
+        archive_path = tmp_path / "artifacts.zip"
+
+        create_artifacts_zip_file(
+            tmp_path,
+            archive_path,
+            "j1",
+            public_reader=True,
+        )
+
+        with zipfile.ZipFile(archive_path) as zf:
+            names = zf.namelist()
+        assert "review_summary.md" in names
+        assert not any(name == ".brain" or name.startswith(".brain/") for name in names)
+        assert artifact_file(tmp_path, ".brain/session.json", public_reader=True) is None
+
     def test_excludes_symlinks_to_runtime_state(self, tmp_path):
         codex_home = tmp_path / ".codex"
         codex_home.mkdir()

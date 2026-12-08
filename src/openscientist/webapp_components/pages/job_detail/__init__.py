@@ -38,6 +38,7 @@ from openscientist.webapp_components.pages.job_detail.report import (
     _render_report_regeneration_notices,
     _render_report_tab,
 )
+from openscientist.webapp_components.pages.job_detail.review import render_review_tab
 from openscientist.webapp_components.pages.job_detail.timeline import (
     _render_timeline_tab,
     _stats_model,
@@ -240,7 +241,11 @@ def _tab_pane(tabs: ui.tabs, tab: ui.tab) -> ui.element:
 async def _render_job_tabs(context: _JobDetailContext) -> None:
     # Computed once at render: the page reloads on every status that unlocks a
     # tab, so a tab never has to be re-enabled by the pollers.
-    report_tooltip = _report_tab_tooltip(context.job_info.status)
+    report_tooltip = _report_tab_tooltip(
+        context.job_info.status,
+        context.job_info.failed_phase,
+        peer_review_enabled=context.job_info.peer_review_enabled,
+    )
     chat_tooltip = _chat_tab_tooltip(context.job_info.status)
     with ui.tabs().classes("w-full") as tabs:
         timeline_tab = ui.tab("Research Log")
@@ -249,6 +254,7 @@ async def _render_job_tabs(context: _JobDetailContext) -> None:
             report_tab.props("disable").classes("os-tab-disabled")
             with report_tab:
                 ui.tooltip(report_tooltip)
+        review_tab = ui.tab("Review")
         chat_tab = ui.tab("Chat")
         if chat_tooltip is not None:
             chat_tab.props("disable").classes("os-tab-disabled")
@@ -261,6 +267,8 @@ async def _render_job_tabs(context: _JobDetailContext) -> None:
         start_timeline_polling = await _render_timeline_tab(context)
     with _tab_pane(tabs, report_tab):
         _render_report_tab(context, tabs, report_tab)
+    with _tab_pane(tabs, review_tab):
+        render_review_tab(context)
     with _tab_pane(tabs, chat_tab):
         await _render_chat_tab(context)
     start_timeline_polling()
