@@ -6,7 +6,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from openscientist.job_files import job_file_exists, read_job_file_text, write_job_file
+from openscientist.job_files import (
+    ensure_job_directory,
+    job_file_exists,
+    read_job_file_text,
+    write_job_file,
+)
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.peer_review.artifacts import (
     PRE_REVIEW_CONSENSUS,
@@ -87,6 +92,7 @@ def initialize_review(
 def archive_pre_review(job_dir: Path, ks: KnowledgeState) -> None:
     """Preserve the initial report and consensus byte-for-byte before revision."""
     ensure_review_layout(job_dir)
+    ensure_job_directory(job_dir, "provenance/pre_review")
     report = read_job_file_text(job_dir, "final_report.md")
     if report is None:
         raise FileNotFoundError("final_report.md is missing or unreadable")

@@ -367,10 +367,14 @@ async def _load_runtime_context(job_dir: Path) -> dict[str, Any]:
         "description": getattr(job, "description", None),
         "max_iterations": job.max_iterations,
         "use_hypotheses": bool(job.use_hypotheses),
-        "peer_review_enabled": bool(job.peer_review_enabled),
-        "peer_review_literature_rounds": job.peer_review_literature_rounds,
-        "peer_review_qa_pairs_per_criterion": job.peer_review_qa_pairs_per_criterion,
-        "peer_review_iterations": job.peer_review_iterations,
+        "peer_review_enabled": bool(getattr(job, "peer_review_enabled", False)),
+        "peer_review_literature_rounds": int(
+            getattr(job, "peer_review_literature_rounds", None) or 1
+        ),
+        "peer_review_qa_pairs_per_criterion": int(
+            getattr(job, "peer_review_qa_pairs_per_criterion", None) or 2
+        ),
+        "peer_review_iterations": int(getattr(job, "peer_review_iterations", None) or 3),
         "investigation_mode": job.investigation_mode,
         "data_files": resolved_files,
     }
@@ -520,13 +524,15 @@ async def run_discovery_async(job_dir: Path) -> dict[str, Any]:
         except _BudgetStopError as stopped:
             stop_note = stopped.note
             logger.info("Discovery stopped at a budget limit for job %s: %s", job_id, stopped.note)
-        report_outcome = await _run_report_generation_phase(
-            executor=executor,
-            job_dir=job_dir,
-            research_question=runtime["research_question"],
-            description=runtime.get("description"),
-            render_outputs=not runtime.get("peer_review_enabled", False),
-        )
+        report_kwargs: dict[str, Any] = {
+            "executor": executor,
+            "job_dir": job_dir,
+            "research_question": runtime["research_question"],
+            "description": runtime.get("description"),
+        }
+        if runtime.get("peer_review_enabled", False):
+            report_kwargs["render_outputs"] = False
+        report_outcome = await _run_report_generation_phase(**report_kwargs)
         report_outcome = await _explained(job_id, report_outcome)
         if not report_outcome.success:
             final_status = await _persist_final_status(job_dir, report_outcome, stop_note=stop_note)
@@ -668,7 +674,11 @@ async def retry_peer_review_async(job_dir: Path) -> dict[str, Any]:
     try:
         if not runtime["peer_review_enabled"]:
             raise ValueError("Peer review is not enabled for this job")
-        if not await update_job_status(job_dir, "reviewing", allowed_from=("failed",)):
+        if not await update_job_status(
+            job_dir,
+            "reviewing",
+            allowed_from=("failed", "reviewing"),
+        ):
             raise _DiscoveryCancelledError(f"Job {job_id} could not resume")
 
         await run_peer_review(job_dir=job_dir, runtime=runtime)

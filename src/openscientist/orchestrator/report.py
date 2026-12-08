@@ -336,7 +336,6 @@ async def _run_report_generation_phase(
     *,
     render_outputs: bool = True,
     allowed_from: tuple[str, ...] = ("running",),
-    review_context: str = "",
 ) -> _ReportOutcome:
     """Run the report and consensus turns (each with bounded retries) and output
     artifact handling, with the job in generating_report."""

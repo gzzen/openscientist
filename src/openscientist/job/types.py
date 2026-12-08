@@ -153,11 +153,13 @@ class JobInfo:
             cancellation_reason=job.cancellation_reason,
             use_hypotheses=bool(getattr(job, "use_hypotheses", False)),
             peer_review_enabled=bool(getattr(job, "peer_review_enabled", False)),
-            peer_review_literature_rounds=int(getattr(job, "peer_review_literature_rounds", 1)),
-            peer_review_qa_pairs_per_criterion=int(
-                getattr(job, "peer_review_qa_pairs_per_criterion", 2)
+            peer_review_literature_rounds=int(
+                getattr(job, "peer_review_literature_rounds", None) or 1
             ),
-            peer_review_iterations=int(getattr(job, "peer_review_iterations", 3)),
+            peer_review_qa_pairs_per_criterion=int(
+                getattr(job, "peer_review_qa_pairs_per_criterion", None) or 2
+            ),
+            peer_review_iterations=int(getattr(job, "peer_review_iterations", None) or 3),
             investigation_mode=getattr(job, "investigation_mode", "autonomous"),
             owner_id=str(job.owner_id) if job.owner_id else None,
             short_title=getattr(job, "short_title", None),

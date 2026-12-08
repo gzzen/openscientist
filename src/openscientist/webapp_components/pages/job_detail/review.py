@@ -136,7 +136,7 @@ def render_review_tab(context: _JobDetailContext) -> None:
                 on_click=lambda: _generate_one_shot(context, content),
             ).props("color=primary")
 
-        if context.job_info.peer_review_retryable and context.can_edit:
+        if getattr(context.job_info, "peer_review_retryable", False) and context.can_edit:
             ui.button(
                 "Retry Peer Review",
                 icon="restart_alt",
