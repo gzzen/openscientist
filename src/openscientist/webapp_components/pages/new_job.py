@@ -77,6 +77,10 @@ async def _submit_job(
     max_iterations: ui.number,
     use_hypotheses: ui.switch,
     coinvestigate_mode: ui.switch,
+    peer_review_enabled: ui.switch | None = None,
+    peer_review_literature_rounds: ui.number | None = None,
+    peer_review_qa_pairs_per_criterion: ui.number | None = None,
+    peer_review_iterations: ui.number | None = None,
 ) -> None:
     """Validate input and create a new discovery job."""
     user_info = await revalidate_session()
@@ -91,6 +95,10 @@ async def _submit_job(
     question = research_question.value.strip()
     if not question:
         ui.notify("Please enter a research question", type="negative")
+        return
+    review_requested = bool(peer_review_enabled and peer_review_enabled.value)
+    if review_requested and not use_hypotheses.value:
+        ui.notify("Peer review requires hypothesis generation.", type="negative")
         return
 
     current_user_id = user_info["user_id"]
@@ -109,6 +117,20 @@ async def _submit_job(
             auto_start=True,
             investigation_mode=mode,
             owner_id=current_user_id,
+            peer_review_enabled=review_requested,
+            peer_review_literature_rounds=int(
+                peer_review_literature_rounds.value
+                if peer_review_literature_rounds is not None
+                else 1
+            ),
+            peer_review_qa_pairs_per_criterion=int(
+                peer_review_qa_pairs_per_criterion.value
+                if peer_review_qa_pairs_per_criterion is not None
+                else 2
+            ),
+            peer_review_iterations=int(
+                peer_review_iterations.value if peer_review_iterations is not None else 3
+            ),
         )
         ui.notify(f"Job {job_id} created and started!", type="positive")
         clear_uploaded_files(session_id)
@@ -293,6 +315,53 @@ async def new_job_page() -> None:
                         "Stay near your computer. Auto-continues after 15 min without a response."
                     ).classes("text-xs text-orange-700 ml-12")
 
+        ui.separator()
+
+        with ui.column().classes("w-full gap-2"):
+            peer_review_enabled = ui.switch("Peer Review & Revision", value=False)
+            ui.label(
+                "Run an Open ScholarPeer review, revise review issues, then regenerate "
+                "the final report. Requires hypothesis generation."
+            ).classes("text-sm text-gray-600 ml-12")
+            revision_cap = min(5, iteration_cap)
+            with ui.row().classes("w-full items-start gap-x-6 gap-y-3 ml-12"):
+                peer_review_literature_rounds = (
+                    ui.number(
+                        label="Literature Rounds",
+                        value=1,
+                        min=1,
+                        max=3,
+                        step=1,
+                    )
+                    .classes("w-36")
+                    .props("outlined dense")
+                    .bind_enabled_from(peer_review_enabled, "value")
+                )
+                peer_review_qa_pairs_per_criterion = (
+                    ui.number(
+                        label="Q&A Pairs",
+                        value=2,
+                        min=1,
+                        max=5,
+                        step=1,
+                    )
+                    .classes("w-32")
+                    .props("outlined dense")
+                    .bind_enabled_from(peer_review_enabled, "value")
+                )
+                peer_review_iterations = (
+                    ui.number(
+                        label="Revision Turns",
+                        value=min(3, revision_cap),
+                        min=1,
+                        max=revision_cap,
+                        step=1,
+                    )
+                    .classes("w-36")
+                    .props("outlined dense")
+                    .bind_enabled_from(peer_review_enabled, "value")
+                )
+
         with ui.row().classes("w-full justify-end"):
 
             async def on_submit() -> None:
@@ -307,6 +376,10 @@ async def new_job_page() -> None:
                         max_iterations=max_iterations,
                         use_hypotheses=use_hypotheses,
                         coinvestigate_mode=coinvestigate_mode,
+                        peer_review_enabled=peer_review_enabled,
+                        peer_review_literature_rounds=peer_review_literature_rounds,
+                        peer_review_qa_pairs_per_criterion=(peer_review_qa_pairs_per_criterion),
+                        peer_review_iterations=peer_review_iterations,
                     )
                 finally:
                     submit_button.enable()

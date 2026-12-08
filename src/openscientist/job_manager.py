@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from openscientist.admin_settings import (
     AdminSettingsMissingError,
@@ -95,7 +95,13 @@ async def _load_progress(
     findings = (
         select(func.count())
         .select_from(Finding)
-        .where(Finding.job_id == JobModel.id)
+        .where(
+            Finding.job_id == JobModel.id,
+            or_(
+                Finding.finding_type != "review_issue",
+                func.coalesce(Finding.data["review_issue_status"].astext, "") != "unresolved",
+            ),
+        )
         .scalar_subquery()
     )
     try:
@@ -130,6 +136,8 @@ class JobManager:
             JobStatus.QUEUED,
             JobStatus.RUNNING,
             JobStatus.AWAITING_FEEDBACK,
+            JobStatus.REVIEWING,
+            JobStatus.REVISING,
             JobStatus.GENERATING_REPORT,
         }
     )
@@ -137,7 +145,13 @@ class JobManager:
     WAITING_STATUSES = frozenset({JobStatus.PENDING, JobStatus.QUEUED})
     #: A job whose container has started.
     STARTED_STATUSES = frozenset(
-        {JobStatus.RUNNING, JobStatus.AWAITING_FEEDBACK, JobStatus.GENERATING_REPORT}
+        {
+            JobStatus.RUNNING,
+            JobStatus.AWAITING_FEEDBACK,
+            JobStatus.REVIEWING,
+            JobStatus.REVISING,
+            JobStatus.GENERATING_REPORT,
+        }
     )
 
     def __init__(self, jobs_dir: Path = Path("jobs")):
@@ -214,6 +228,10 @@ class JobManager:
         description: str | None,
         pdb_code: str | None,
         space_group: str | None,
+        peer_review_enabled: bool = False,
+        peer_review_literature_rounds: int = 1,
+        peer_review_qa_pairs_per_criterion: int = 2,
+        peer_review_iterations: int = 3,
         llm_provider: str | None = None,
         llm_config: dict[str, Any] | None = None,
     ) -> UUID | None:
@@ -232,6 +250,10 @@ class JobManager:
                 space_group=space_group,
                 llm_provider=llm_provider,
                 llm_config=llm_config,
+                peer_review_enabled=peer_review_enabled,
+                peer_review_literature_rounds=peer_review_literature_rounds,
+                peer_review_qa_pairs_per_criterion=peer_review_qa_pairs_per_criterion,
+                peer_review_iterations=peer_review_iterations,
             )
         except Exception as e:
             logger.error("Failed to create job in database: %s", e)
@@ -289,6 +311,10 @@ class JobManager:
         description: str | None = None,
         pdb_code: str | None = None,
         space_group: str | None = None,
+        peer_review_enabled: bool = False,
+        peer_review_literature_rounds: int = 1,
+        peer_review_qa_pairs_per_criterion: int = 2,
+        peer_review_iterations: int = 3,
     ) -> JobInfo:
         """Create a new discovery job.
 
@@ -300,6 +326,14 @@ class JobManager:
         if max_iterations > cap:
             raise IterationLimitError(
                 f"A job may run at most {cap} iterations, and this one asks for {max_iterations}."
+            )
+        if peer_review_enabled and not use_hypotheses:
+            raise ValueError("Peer review requires hypothesis tracking")
+        revision_cap = min(5, cap)
+        if peer_review_iterations > revision_cap:
+            raise IterationLimitError(
+                f"Peer review may run at most {revision_cap} revision turns, "
+                f"and this job asks for {peer_review_iterations}."
             )
 
         settings = get_settings()
@@ -322,6 +356,10 @@ class JobManager:
             description=description,
             pdb_code=pdb_code,
             space_group=space_group,
+            peer_review_enabled=peer_review_enabled,
+            peer_review_literature_rounds=peer_review_literature_rounds,
+            peer_review_qa_pairs_per_criterion=peer_review_qa_pairs_per_criterion,
+            peer_review_iterations=peer_review_iterations,
             llm_provider=llm_provider,
             llm_config=llm_config,
         )
@@ -418,6 +456,39 @@ class JobManager:
             self._running_jobs[job_id] = thread
             thread.start()
 
+    async def retry_peer_review(self, job_id: str) -> None:
+        """Resume peer review from its first incomplete stage."""
+        job_info = await self.get_job(job_id)
+        with self._lock:
+            if job_info is None:
+                raise ValueError(f"Job {job_id} not found")
+            if not job_info.peer_review_retryable:
+                raise ValueError(
+                    f"Job {job_id} has no incomplete peer review to retry "
+                    f"(status: {job_info.status.value})"
+                )
+            if job_id in self._running_jobs:
+                raise ValueError(f"Job {job_id} is already running")
+            if self._get_active_job_count() >= (await current_admin_settings()).max_concurrent_jobs:
+                raise ValueError("Cannot retry peer review: maximum concurrent jobs reached")
+            verdict = await check_budget(
+                job_id=UUID(job_id),
+                provider_id=job_info.llm_provider or "",
+                model=job_info.llm_model or _effective_model(get_settings().provider),
+                include_unpriced=True,
+            )
+            if not verdict.ok:
+                raise BudgetExceededError(verdict.message or "A budget limit is reached")
+            logger.info("Retrying peer review for job %s", job_id)
+            thread = threading.Thread(
+                target=self._run_job,
+                args=(job_id,),
+                kwargs={"run_mode": "review_only"},
+                daemon=True,
+            )
+            self._running_jobs[job_id] = thread
+            thread.start()
+
     def _run_job(self, job_id: str, run_mode: str = "discovery") -> None:
         """Run a job on its own thread, whose database calls share one loop and
         its pooled connections for the whole run."""
@@ -427,8 +498,8 @@ class JobManager:
     def _run_job_in_container(self, job_id: str, run_mode: str = "discovery") -> None:
         """Launch an agent container for the job and block until it reaches a terminal status.
 
-        ``run_mode`` is "discovery" for the full loop or "report_only" to
-        re-run just the report-generation phase against the persisted findings.
+        ``run_mode`` is "discovery" for the full loop, "report_only" to re-run
+        only report generation, or "review_only" to resume peer review.
         """
         from openscientist.job_container.runner import ContainerGone, JobContainerRunner
 
@@ -438,7 +509,10 @@ class JobManager:
         job_dir = self.jobs_dir / job_id
         runner = JobContainerRunner()
         report_only = run_mode == "report_only"
-        failure_phase = FailedPhase.REPORT if report_only else None
+        review_only = run_mode == "review_only"
+        failure_phase = (
+            FailedPhase.REPORT if report_only else FailedPhase.REVIEW if review_only else None
+        )
         # A completed job keeps its report when regenerating it fails, so it
         # returns to completed and its owner is not told about the failure.
         keeps_report = False
@@ -446,13 +520,18 @@ class JobManager:
             before = self._load_job_info(job_id)
             keeps_report = before is not None and before.status is JobStatus.COMPLETED
         running_from = (
-            {JobStatus.COMPLETED, JobStatus.FAILED} if report_only else self.WAITING_STATUSES
+            {JobStatus.COMPLETED, JobStatus.FAILED}
+            if report_only
+            else {JobStatus.FAILED}
+            if review_only
+            else self.WAITING_STATUSES
         )
+        starting_status = JobStatus.REVIEWING if review_only else JobStatus.RUNNING
         launched = False
 
         try:
             if not self._update_job_status(
-                job_id, JobStatus.RUNNING, allowed_from=running_from, retry=True
+                job_id, starting_status, allowed_from=running_from, retry=True
             ):
                 logger.info("Job %s stopped waiting to start, so it is not launched", job_id)
                 return
@@ -473,7 +552,7 @@ class JobManager:
             timeout_seconds = current_admin_settings_sync().agent_timeout_seconds
             timeout_hours = timeout_seconds / 3600
             elapsed = 0
-            last_status = JobStatus.RUNNING
+            last_status = starting_status
             while elapsed < timeout_seconds:
                 time.sleep(poll_interval)
                 elapsed += poll_interval
@@ -733,7 +812,12 @@ class JobManager:
         if job_model is None:
             raise ValueError(f"Job {job_id} not found")
 
-        if job_model.status in (JobStatus.RUNNING.value, JobStatus.GENERATING_REPORT.value):
+        if job_model.status in (
+            JobStatus.RUNNING.value,
+            JobStatus.REVIEWING.value,
+            JobStatus.REVISING.value,
+            JobStatus.GENERATING_REPORT.value,
+        ):
             raise ValueError(f"Cannot delete running job {job_id}")
 
         try:
@@ -768,7 +852,7 @@ class JobManager:
         for job_info in self._list_operational_jobs():
             job_id = job_info.job_id
 
-            if job_info.status == JobStatus.RUNNING:
+            if job_info.status in self.ACTIVE_STATUSES:
                 continue
 
             if keep_completed and job_info.status == JobStatus.COMPLETED:

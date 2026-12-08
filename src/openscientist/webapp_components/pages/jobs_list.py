@@ -7,7 +7,7 @@ from typing import Any
 from uuid import UUID
 
 from nicegui import ui
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openscientist.admin_settings import costs_visible, hide_cost_amounts
@@ -138,7 +138,13 @@ async def _batch_findings_counts(session: AsyncSession, job_ids: list[UUID]) -> 
         return {}
     stmt = (
         select(Finding.job_id, func.count())
-        .where(Finding.job_id.in_(job_ids))
+        .where(
+            Finding.job_id.in_(job_ids),
+            or_(
+                Finding.finding_type != "review_issue",
+                func.coalesce(Finding.data["review_issue_status"].astext, "") != "unresolved",
+            ),
+        )
         .group_by(Finding.job_id)
     )
     result = await session.execute(stmt)
@@ -157,6 +163,20 @@ def _render_badges(
     status_counts = {
         status.value: sum(1 for job in jobs if job.status == status.value) for status in JobStatus
     }
+    active_count = sum(
+        count
+        for status, count in status_counts.items()
+        if status
+        in {
+            "pending",
+            "queued",
+            "running",
+            "awaiting_feedback",
+            "reviewing",
+            "revising",
+            "generating_report",
+        }
+    )
     total_cost = format_spend(sum(spends.get(job.id, 0.0) for job in jobs)) if show_costs else None
     shown: dict[str, object] = {**status_counts, "total_cost": total_cost}
     if shown == badge_counts:
@@ -168,7 +188,7 @@ def _render_badges(
         render_stat_badges(
             [
                 ("Total Jobs", len(jobs), ""),
-                ("Running", status_counts.get("running", 0), "blue"),
+                ("Active", active_count, "blue"),
                 ("Completed", status_counts.get("completed", 0), "green"),
                 *([("Total Cost", total_cost, "green")] if total_cost is not None else []),
             ]

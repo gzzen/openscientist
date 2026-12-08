@@ -100,6 +100,8 @@ STATUS_COLORS = {
     JobStatus.QUEUED: "blue",
     JobStatus.RUNNING: "teal",
     JobStatus.GENERATING_REPORT: "teal",
+    JobStatus.REVIEWING: "purple",
+    JobStatus.REVISING: "amber",
     JobStatus.COMPLETED: "green",
     JobStatus.FAILED: "red",
     JobStatus.CANCELLED: "gray",

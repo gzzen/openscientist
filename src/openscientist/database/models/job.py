@@ -58,6 +58,34 @@ class Job(UUIDv7Mixin, Base):
         comment="Whether hypothesis tracking tools are enabled",
     )
 
+    peer_review_enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        server_default="false",
+        comment="Whether the job runs Open ScholarPeer review and revision",
+    )
+
+    peer_review_literature_rounds: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        server_default="1",
+        comment="Configured literature retrieval rounds (1-3)",
+    )
+
+    peer_review_qa_pairs_per_criterion: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        server_default="2",
+        comment="Configured Q&A pairs for each review criterion (1-5)",
+    )
+
+    peer_review_iterations: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        server_default="3",
+        comment="Maximum review-driven revision turns (1-5)",
+    )
+
     investigation_mode: Mapped[str] = mapped_column(
         String(20),
         nullable=False,
@@ -70,7 +98,10 @@ class Job(UUIDv7Mixin, Base):
         nullable=False,
         index=True,
         server_default="pending",
-        comment="Current job status (pending/running/completed/failed/cancelled)",
+        comment=(
+            "Current job status (pending/running/reviewing/revising/"
+            "generating_report/completed/failed/cancelled)"
+        ),
     )
 
     max_iterations: Mapped[int] = mapped_column(
@@ -157,7 +188,10 @@ class Job(UUIDv7Mixin, Base):
     failed_phase: Mapped[str | None] = mapped_column(
         String(20),
         nullable=True,
-        comment="The phase a failed job failed in (iterations/report), so a report failure can be regenerated",
+        comment=(
+            "The phase a failed job failed in (iterations/report/review/revision), "
+            "so the correct recovery action can be offered"
+        ),
     )
 
     cancellation_reason: Mapped[str | None] = mapped_column(

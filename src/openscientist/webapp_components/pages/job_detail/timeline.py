@@ -132,7 +132,11 @@ def _status_line_for(latest_job: JobInfo, latest_ks: dict[str, Any] | None) -> s
     """
     if latest_job.status == JobStatus.GENERATING_REPORT:
         return "Generating report..."
-    if latest_job.status == JobStatus.RUNNING and latest_ks:
+    if latest_job.status == JobStatus.REVIEWING:
+        return "Running staged peer review..."
+    if latest_job.status == JobStatus.REVISING:
+        return "Revising the analysis in response to review..."
+    if latest_job.status in (JobStatus.RUNNING, JobStatus.REVISING) and latest_ks:
         return latest_ks.get("agent_status")
     return None
 
@@ -224,6 +228,8 @@ def _reload_required_statuses() -> list[JobStatus]:
         JobStatus.FAILED,
         JobStatus.CANCELLED,
         JobStatus.AWAITING_FEEDBACK,
+        JobStatus.REVIEWING,
+        JobStatus.REVISING,
     ]
 
 
@@ -233,6 +239,8 @@ def _polling_statuses() -> list[JobStatus]:
         JobStatus.RUNNING,
         JobStatus.QUEUED,
         JobStatus.AWAITING_FEEDBACK,
+        JobStatus.REVIEWING,
+        JobStatus.REVISING,
         JobStatus.GENERATING_REPORT,
     ]
 

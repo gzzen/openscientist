@@ -47,6 +47,10 @@ async def create_job_row(
     space_group: str | None = None,
     llm_provider: str | None = None,
     llm_config: dict[str, Any] | None = None,
+    peer_review_enabled: bool = False,
+    peer_review_literature_rounds: int = 1,
+    peer_review_qa_pairs_per_criterion: int = 2,
+    peer_review_iterations: int = 3,
 ) -> JobModel:
     """Create a job in the database."""
     async with _job_session(owner_id) as session:
@@ -57,6 +61,10 @@ async def create_job_row(
             short_title=short_title[:100] if short_title else None,
             description=description,
             use_hypotheses=use_hypotheses,
+            peer_review_enabled=peer_review_enabled,
+            peer_review_literature_rounds=peer_review_literature_rounds,
+            peer_review_qa_pairs_per_criterion=peer_review_qa_pairs_per_criterion,
+            peer_review_iterations=peer_review_iterations,
             investigation_mode=investigation_mode,
             status=JobStatus.PENDING.value,
             max_iterations=max_iterations,

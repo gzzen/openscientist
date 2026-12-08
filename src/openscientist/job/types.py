@@ -22,6 +22,8 @@ class JobStatus(StrEnum):
     RUNNING = "running"
     AWAITING_FEEDBACK = "awaiting_feedback"
     GENERATING_REPORT = "generating_report"
+    REVIEWING = "reviewing"
+    REVISING = "revising"
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
@@ -32,6 +34,8 @@ class FailedPhase(StrEnum):
 
     ITERATIONS = "iterations"
     REPORT = "report"
+    REVIEW = "review"
+    REVISION = "revision"
 
 
 def completed_iterations(status: str, iteration: int) -> int:
@@ -77,6 +81,10 @@ class JobInfo:
     stop_note: str | None = None
     failed_phase: FailedPhase | None = None
     use_hypotheses: bool = False
+    peer_review_enabled: bool = False
+    peer_review_literature_rounds: int = 1
+    peer_review_qa_pairs_per_criterion: int = 2
+    peer_review_iterations: int = 3
     investigation_mode: str = "autonomous"
     owner_id: str | None = None
     short_title: str | None = None
@@ -98,6 +106,17 @@ class JobInfo:
             self.status is JobStatus.FAILED and self.failed_phase == FailedPhase.REPORT
         )
 
+    @property
+    def peer_review_retryable(self) -> bool:
+        """Whether the review pipeline has a preserved report and a stage to resume."""
+        return (
+            self.peer_review_enabled
+            and self.status is JobStatus.FAILED
+            and (
+                self.failed_phase in (FailedPhase.REVIEW, FailedPhase.REVISION, FailedPhase.REPORT)
+            )
+        )
+
     @classmethod
     def from_db_model(
         cls,
@@ -116,6 +135,8 @@ class JobInfo:
                 in {
                     JobStatus.RUNNING,
                     JobStatus.AWAITING_FEEDBACK,
+                    JobStatus.REVIEWING,
+                    JobStatus.REVISING,
                     JobStatus.COMPLETED,
                     JobStatus.FAILED,
                 }
@@ -131,6 +152,12 @@ class JobInfo:
             error=job.error_message,
             cancellation_reason=job.cancellation_reason,
             use_hypotheses=bool(getattr(job, "use_hypotheses", False)),
+            peer_review_enabled=bool(getattr(job, "peer_review_enabled", False)),
+            peer_review_literature_rounds=int(getattr(job, "peer_review_literature_rounds", 1)),
+            peer_review_qa_pairs_per_criterion=int(
+                getattr(job, "peer_review_qa_pairs_per_criterion", 2)
+            ),
+            peer_review_iterations=int(getattr(job, "peer_review_iterations", 3)),
             investigation_mode=getattr(job, "investigation_mode", "autonomous"),
             owner_id=str(job.owner_id) if job.owner_id else None,
             short_title=getattr(job, "short_title", None),

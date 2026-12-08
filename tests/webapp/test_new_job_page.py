@@ -128,6 +128,10 @@ async def test_submit_job_creates_the_job_and_opens_its_page(
         max_iterations: ui.number
         use_hypotheses: ui.switch
         coinvestigate_mode: ui.switch
+        peer_review_enabled: ui.switch
+        peer_review_literature_rounds: ui.number
+        peer_review_qa_pairs_per_criterion: ui.number
+        peer_review_iterations: ui.number
 
     form = _Form()
 
@@ -138,6 +142,10 @@ async def test_submit_job_creates_the_job_and_opens_its_page(
         form.max_iterations = ui.number(value=12)
         form.use_hypotheses = ui.switch(value=True)
         form.coinvestigate_mode = ui.switch(value=False)
+        form.peer_review_enabled = ui.switch(value=True)
+        form.peer_review_literature_rounds = ui.number(value=2)
+        form.peer_review_qa_pairs_per_criterion = ui.number(value=3)
+        form.peer_review_iterations = ui.number(value=4)
 
     client = await signed_in_page(token, build)
     with client:
@@ -148,6 +156,10 @@ async def test_submit_job_creates_the_job_and_opens_its_page(
             max_iterations=form.max_iterations,
             use_hypotheses=form.use_hypotheses,
             coinvestigate_mode=form.coinvestigate_mode,
+            peer_review_enabled=form.peer_review_enabled,
+            peer_review_literature_rounds=form.peer_review_literature_rounds,
+            peer_review_qa_pairs_per_criterion=(form.peer_review_qa_pairs_per_criterion),
+            peer_review_iterations=form.peer_review_iterations,
         )
 
     assert len(recorder.calls) == 1
@@ -156,6 +168,10 @@ async def test_submit_job_creates_the_job_and_opens_its_page(
     assert call["data_files"] == []
     assert call["max_iterations"] == 12
     assert call["use_hypotheses"] is True
+    assert call["peer_review_enabled"] is True
+    assert call["peer_review_literature_rounds"] == 2
+    assert call["peer_review_qa_pairs_per_criterion"] == 3
+    assert call["peer_review_iterations"] == 4
     assert call["auto_start"] is True
     assert call["investigation_mode"] == "autonomous"
     assert call["owner_id"] == str(user.id)
@@ -170,6 +186,44 @@ class _RefusingJobManager:
         raise BudgetExceededError(
             "Project monthly spend limit of $50.00 reached: the project has spent $51.20."
         )
+
+
+@pytest.mark.asyncio
+async def test_peer_review_form_refuses_missing_hypothesis_tracking(
+    signed_in_job_user: tuple[User, str],
+    signed_in_page: OpenPage,
+) -> None:
+    user, token = signed_in_job_user
+    recorder = _RecordingJobManager()
+    fields: dict[str, ui.element] = {}
+
+    async def build() -> None:
+        fields["question"] = ui.textarea(value="Why do corals bleach?")
+        fields["max_iterations"] = ui.number(value=4)
+        fields["use_hypotheses"] = ui.switch(value=False)
+        fields["coinvestigate_mode"] = ui.switch(value=False)
+        fields["peer_review_enabled"] = ui.switch(value=True)
+        fields["literature_rounds"] = ui.number(value=1)
+        fields["qa_pairs"] = ui.number(value=2)
+        fields["revisions"] = ui.number(value=2)
+
+    client = await signed_in_page(token, build)
+    with client, patch.object(ui, "notify") as notify:
+        await _submit_job(
+            job_manager=recorder,
+            session_id=f"{user.id}:peer-no-hypotheses",
+            research_question=fields["question"],  # type: ignore[arg-type]
+            max_iterations=fields["max_iterations"],  # type: ignore[arg-type]
+            use_hypotheses=fields["use_hypotheses"],  # type: ignore[arg-type]
+            coinvestigate_mode=fields["coinvestigate_mode"],  # type: ignore[arg-type]
+            peer_review_enabled=fields["peer_review_enabled"],  # type: ignore[arg-type]
+            peer_review_literature_rounds=fields["literature_rounds"],  # type: ignore[arg-type]
+            peer_review_qa_pairs_per_criterion=fields["qa_pairs"],  # type: ignore[arg-type]
+            peer_review_iterations=fields["revisions"],  # type: ignore[arg-type]
+        )
+
+    assert recorder.calls == []
+    notify.assert_called_once_with("Peer review requires hypothesis generation.", type="negative")
 
 
 @pytest.mark.asyncio

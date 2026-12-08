@@ -19,6 +19,8 @@ _ENDED_STATUSES: frozenset[JobStatus | str] = frozenset(
 #: The report phase starts new work, so the last iteration's label goes too.
 _LABEL_ENDING_STATUSES: frozenset[JobStatus | str] = _ENDED_STATUSES | {
     JobStatus.AWAITING_FEEDBACK,
+    JobStatus.REVIEWING,
+    JobStatus.REVISING,
     JobStatus.GENERATING_REPORT,
 }
 
@@ -51,7 +53,12 @@ def status_update_statement(
     values: dict[str, object] = {"status": _value(status)}
     if error_message:
         values["error_message"] = error_message
-    elif status == JobStatus.RUNNING:
+    elif status in (
+        JobStatus.RUNNING,
+        JobStatus.REVIEWING,
+        JobStatus.REVISING,
+        JobStatus.GENERATING_REPORT,
+    ):
         values["error_message"] = None
     if status == JobStatus.FAILED:
         values["failed_phase"] = (

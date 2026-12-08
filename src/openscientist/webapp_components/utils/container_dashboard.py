@@ -349,7 +349,19 @@ async def _get_active_jobs_map(access: AdminAccess) -> dict[str, dict[str, Any]]
             stmt = (
                 select(Job, User.email)
                 .outerjoin(User, Job.owner_id == User.id)
-                .where(Job.status.in_(["running", "queued", "pending"]))
+                .where(
+                    Job.status.in_(
+                        [
+                            "running",
+                            "queued",
+                            "pending",
+                            "awaiting_feedback",
+                            "reviewing",
+                            "revising",
+                            "generating_report",
+                        ]
+                    )
+                )
             )
             rows = await session.execute(stmt)
 

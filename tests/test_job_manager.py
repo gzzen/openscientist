@@ -52,6 +52,8 @@ class TestJobStatus:
             "running",
             "awaiting_feedback",
             "generating_report",
+            "reviewing",
+            "revising",
             "completed",
             "failed",
             "cancelled",
