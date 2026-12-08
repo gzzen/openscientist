@@ -14,6 +14,7 @@ from openscientist.cli import app as cli_app
 from openscientist.cli import envfiles, stack, wizard
 from openscientist.cli.step import Question
 from openscientist.cli.steps import STEPS
+from openscientist.providers import provider_ids
 from tests.cli.conftest import ANTHROPIC_SETUP_ANSWERS, env_value, wizard_input, wizard_tail
 
 runner = CliRunner()
@@ -146,6 +147,21 @@ def test_provider_step_asks_only_the_chosen_provider_questions(checkout: Path):
     # The Anthropic questions were never asked.
     assert "ANTHROPIC_API_KEY" not in result.output
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in result.output
+
+
+def test_deepseek_setup_writes_the_key_and_optional_model(checkout: Path):
+    choice = str(provider_ids().index("deepseek") + 1)
+    result = runner.invoke(
+        cli_app.app,
+        ["setup"],
+        input=wizard_input(choice, ["sk-deepseek-setup", "deepseek-v4-pro"]),
+    )
+
+    assert result.exit_code == 0, result.output
+    assert env_value(checkout, ".env", "OPENSCIENTIST_PROVIDER") == "deepseek"
+    assert env_value(checkout, ".env", "DEEPSEEK_API_KEY") == "sk-deepseek-setup"
+    assert env_value(checkout, ".env", "OPENSCIENTIST_MODEL") == "deepseek-v4-pro"
+    assert "ANTHROPIC_API_KEY" not in result.output
 
 
 def test_setup_rejects_answers_the_provider_validation_refuses(checkout: Path):

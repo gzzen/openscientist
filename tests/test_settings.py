@@ -368,6 +368,17 @@ class TestProviderContainerEnvVars:
         settings = ProviderSettings(OPENSCIENTIST_PROVIDER="openai")
         assert "OPENAI_API_KEY" not in settings.get_container_env_vars()
 
+    def test_deepseek_api_key_passed_for_codex_provider(self):
+        settings = ProviderSettings(
+            OPENSCIENTIST_PROVIDER="deepseek",
+            DEEPSEEK_API_KEY="sk-deepseek-test",
+        )
+
+        env = settings.get_container_env_vars()
+
+        assert env["OPENSCIENTIST_PROVIDER"] == "deepseek"
+        assert env["DEEPSEEK_API_KEY"] == "sk-deepseek-test"
+
     def test_azure_openai_vars_passed_for_codex_provider(self):
         settings = ProviderSettings(
             OPENSCIENTIST_PROVIDER="azure-openai",

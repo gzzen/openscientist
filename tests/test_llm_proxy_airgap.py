@@ -105,6 +105,7 @@ _HARNESS_REQUESTS = [
     pytest.param("openai", "/responses", _CODEX_REQUEST, id="codex"),
     pytest.param("openai", "/responses", _CODEX_LOADED_TOOLS_REQUEST, id="codex-loaded"),
     pytest.param("azure-openai", "/responses/compact", _CODEX_REQUEST, id="codex-compact"),
+    pytest.param("deepseek", "/responses", _CODEX_REQUEST, id="deepseek-codex"),
     pytest.param("vllm", "/chat/completions", _OMP_CHAT_REQUEST, id="omp-chat"),
 ]
 
@@ -170,6 +171,12 @@ _REMOTE_REQUESTS = [
         "/responses",
         _with(_CODEX_REQUEST, tools=[{"type": "tool_search"}]),
         id="responses-hosted-tool-search",
+    ),
+    pytest.param(
+        "deepseek",
+        "/responses",
+        _with(_CODEX_REQUEST, tools=[{"type": "web_search"}]),
+        id="deepseek-hosted-web-search",
     ),
     pytest.param(
         "openai",

@@ -53,6 +53,8 @@ _KNOWN_CONTEXT_TOKENS: dict[str, int] = {
     "gpt-4o": 128_000,
     "gpt-4.1": 1_047_576,
     "gpt-5": 272_000,
+    "deepseek-flash": 1_048_576,
+    "deepseek-v4-pro": 1_048_576,
 }
 
 

@@ -40,12 +40,17 @@ _MODEL_IDS = {
     "cborg": "claude-sonnet-4-5",
     "vertex": "claude-sonnet-4-5@20250929",
     "bedrock": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+    "deepseek": "deepseek-flash",
 }
 
 _HOST_LOGINS = ("CODEX_AUTH_HOST_PATH", "OMP_AUTH_HOST_PATH")
 
 #: The combinations the web refuses before it asks for any launch.
-_REFUSED = {("openai", "omp", True)}
+_REFUSED = {
+    ("openai", "omp", True),
+    ("deepseek", "omp", True),
+    ("deepseek", "omp", False),
+}
 
 
 def _filled_value(name: str, annotation: object, tmp_path: Path) -> str:
@@ -269,6 +274,7 @@ _VARIANTS: dict[str, tuple[tuple[str, dict[str, str | None]], ...]] = {
         ("api_key", {}),
         ("keyless", {"llamacpp_api_key": None}),
     ),
+    "deepseek": (("api_key", {}),),
 }
 
 #: The settings fields each provider's auth-choice logic reads that change the
@@ -292,6 +298,7 @@ _AUTH_FIELDS: dict[str, tuple[str, ...]] = {
     "ollama": (),
     "vllm": ("vllm_api_key",),
     "llamacpp": ("llamacpp_api_key",),
+    "deepseek": (),
 }
 
 

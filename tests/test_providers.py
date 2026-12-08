@@ -128,6 +128,7 @@ class TestAgentBackendForProvider:
 
         assert agent_class_for_provider_id("openai").backend is AgentBackend.CODEX
         assert agent_class_for_provider_id("azure-openai").backend is AgentBackend.CODEX
+        assert agent_class_for_provider_id("deepseek").backend is AgentBackend.CODEX
         # Ollama, vLLM and llama.cpp are OpenAI-wire but not Codex backends, so
         # omp is their only harness.
         assert agent_class_for_provider_id("ollama").backend is AgentBackend.OMP
@@ -486,6 +487,7 @@ def provider_credentials(monkeypatch, tmp_path):
             "CLAUDE_CODE_OAUTH_TOKEN",
             "ANTHROPIC_FOUNDRY_API_KEY",
             "OPENAI_API_KEY",
+            "DEEPSEEK_API_KEY",
             "CODEX_API_KEY",
             "AZURE_OPENAI_API_KEY",
             "AZURE_CLIENT_SECRET",

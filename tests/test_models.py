@@ -45,6 +45,8 @@ def test_profile_is_frozen():
         ("eu.anthropic.claude-sonnet-4-5-20250929-v1:0", 200_000),
         ("global.anthropic.claude-haiku-5-5", 1_000_000),
         ("claude-opus-4-5@20251101", 200_000),
+        ("deepseek-flash", 1_048_576),
+        ("deepseek-v4-pro", 1_048_576),
     ],
 )
 def test_hosted_claude_ids_resolve_offline(model_id: str, expected: int):

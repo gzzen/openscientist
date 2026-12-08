@@ -79,6 +79,7 @@ _PROVIDER_ENV: dict[str, dict[str, str]] = {
     "ollama": {"OLLAMA_BASE_URL": "http://ollama:11434/v1"},
     "vllm": {"VLLM_BASE_URL": "http://vllm:8000/v1"},
     "llamacpp": {"LLAMACPP_BASE_URL": "http://llamacpp:8080/v1"},
+    "deepseek": {"DEEPSEEK_API_KEY": "sk-test"},
 }
 
 
