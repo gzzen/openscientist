@@ -207,7 +207,7 @@ class TestAgentCreate:
         assert response.status_code == 400, response.text
         assert "pids_limit" in response.json()["error"]
 
-    @pytest.mark.parametrize("mode", ["discovery", "report_only", "chat"])
+    @pytest.mark.parametrize("mode", ["discovery", "report_only", "review_only", "chat"])
     def test_agent_cannot_swap_the_executor_data_mount(
         self, launcher: Launcher, docker_client: docker.DockerClient, jobs_root: Path, mode: str
     ) -> None:

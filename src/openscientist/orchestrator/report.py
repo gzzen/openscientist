@@ -318,11 +318,13 @@ async def _set_consensus_answer(
     logger.warning("Consensus answer not recorded after %d attempts", _MAX_CONSENSUS_ATTEMPTS)
 
 
-async def _begin_report_phase(job_dir: Path) -> None:
+async def _begin_report_phase(
+    job_dir: Path, *, allowed_from: tuple[str, ...] = ("running",)
+) -> None:
     """Move the job to generating_report, unless it stopped running meanwhile."""
     from openscientist.orchestrator.discovery import _DiscoveryCancelledError
 
-    if not await update_job_status(job_dir, "generating_report", allowed_from=("running",)):
+    if not await update_job_status(job_dir, "generating_report", allowed_from=allowed_from):
         raise _DiscoveryCancelledError(f"Job {job_dir.name} is no longer running")
 
 
@@ -331,10 +333,14 @@ async def _run_report_generation_phase(
     job_dir: Path,
     research_question: str,
     description: str | None = None,
+    *,
+    render_outputs: bool = True,
+    allowed_from: tuple[str, ...] = ("running",),
+    review_context: str = "",
 ) -> _ReportOutcome:
     """Run the report and consensus turns (each with bounded retries) and output
     artifact handling, with the job in generating_report."""
-    await _begin_report_phase(job_dir)
+    await _begin_report_phase(job_dir, allowed_from=allowed_from)
     ks = await KnowledgeState.load_from_database(job_dir.name)
     report_result, report_success = await _run_report_turn(
         executor, job_dir, research_question, ks, description
@@ -347,10 +353,11 @@ async def _run_report_generation_phase(
         # model commits fully to one deliverable at a time.
         await _set_consensus_answer(executor, job_dir, research_question)
 
-        try:
-            await _try_generate_report_pdf(report_path)
-        except (ValueError, OSError, OpenScientistError) as exc:
-            logger.warning("PDF generation failed: %s", exc)
+        if render_outputs:
+            try:
+                await _try_generate_report_pdf(report_path)
+            except (ValueError, OSError, OpenScientistError) as exc:
+                logger.warning("PDF generation failed: %s", exc)
 
     return _ReportOutcome(success=report_success, error=report_result.error)
 

@@ -85,6 +85,7 @@ async def main() -> int:
         from openscientist.job.agent_error import write_agent_error
         from openscientist.orchestrator.discovery import (
             regenerate_report_async,
+            retry_peer_review_async,
             run_discovery_async,
         )
 
@@ -98,6 +99,8 @@ async def main() -> int:
             )
         elif run_mode == "report_only":
             result = await regenerate_report_async(job_dir)
+        elif run_mode == "review_only":
+            result = await retry_peer_review_async(job_dir)
         else:
             result = await run_discovery_async(job_dir)
         logger.info(

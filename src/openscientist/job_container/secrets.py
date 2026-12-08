@@ -13,7 +13,7 @@ from typing import Literal
 
 #: The work one container run does, recorded at credential issuance so the
 #: proxy can attribute a forwarded call without reading the database.
-RunKind = Literal["discovery", "report", "chat"]
+RunKind = Literal["discovery", "report", "review", "chat"]
 
 _JOB_SECRET_LABEL = "job_secret:"
 _SEP = "."

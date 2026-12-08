@@ -76,7 +76,7 @@ AGENT_ENV_ALLOWLIST: frozenset[str] = frozenset(
     }
 )
 
-AGENT_MODES = ("discovery", "report_only", "chat")
+AGENT_MODES = ("discovery", "report_only", "review_only", "chat")
 
 #: The executor payload is a template constant with these fields, and these only.
 EXECUTOR_INPUT_FIELDS = (
@@ -320,7 +320,7 @@ def validate_agent_request(body: object, cfg: LauncherConfig) -> AgentLaunch:
     job_data_dir(cfg.jobs_root / job_id, required=True)
     mode = _as_str(body, "mode")
     if mode not in AGENT_MODES:
-        raise ValidationError("mode must be one of discovery, report_only, chat")
+        raise ValidationError("mode must be one of discovery, report_only, review_only, chat")
     chat_turn = _as_str(body, "chat_turn", required=False)
     if mode == "chat" and not chat_turn:
         raise ValidationError("chat mode requires chat_turn")

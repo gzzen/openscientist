@@ -19,6 +19,7 @@ import logging
 # Re-export all public names from submodules
 from openscientist.orchestrator.discovery import (
     regenerate_report_async,
+    retry_peer_review_async,
     run_discovery_async,
 )
 from openscientist.orchestrator.iteration import (
@@ -37,6 +38,7 @@ __all__ = [
     "get_version_metadata",
     "increment_ks_iteration",
     "regenerate_report_async",
+    "retry_peer_review_async",
     "run_discovery_async",
     "update_job_status",
     "wait_for_feedback_or_timeout",

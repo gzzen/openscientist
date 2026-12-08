@@ -85,7 +85,7 @@ _STOP_GRACE_SECONDS = 10
 _LOOKUP_RETRY_DELAYS = (1.0, 2.0)
 
 #: The kinds of run an agent container does, the ones a job's teardown ends.
-_AGENT_RUN_KINDS: tuple[RunKind, ...] = ("discovery", "report")
+_AGENT_RUN_KINDS: tuple[RunKind, ...] = ("discovery", "report", "review")
 
 AGENT_APP_DIR = "/agent"
 
@@ -263,6 +263,8 @@ class JobContainerRunner:
                 if run_mode == "chat"
                 else "report"
                 if run_mode == "report_only"
+                else "review"
+                if run_mode == "review_only"
                 else "discovery"
             )
             credentials = issue_run_credentials(

@@ -37,7 +37,11 @@ def _iteration_label(record: CostRecord) -> str:
         return f"{prefix}{operation} estimated"
     if record.iteration is not None:
         return str(record.iteration)
-    return record.operation_type if record.operation_type in ("report", "chat") else ""
+    return (
+        record.operation_type
+        if record.operation_type in ("report", "review", "revision", "chat")
+        else ""
+    )
 
 
 async def _render_db_cost_section(access: AdminAccess) -> None:

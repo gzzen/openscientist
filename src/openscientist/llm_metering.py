@@ -30,6 +30,8 @@ _WRITE_RETRY_SECONDS = 10.0
 
 #: The job status that marks a run in its report phase.
 _GENERATING_REPORT = "generating_report"
+_REVIEWING = "reviewing"
+_REVISING = "revising"
 
 
 @dataclass(frozen=True)
@@ -510,8 +512,21 @@ def _operation_labels(job: JobModel | None, kind: RunKind) -> tuple[str, int | N
     reads them."""
     if kind == "chat":
         return "chat", None
-    operation = "report" if job is not None and job.status == _GENERATING_REPORT else "discovery"
-    return operation, job.current_iteration if job is not None else None
+    if job is None:
+        operation = "review" if kind == "review" else "discovery"
+    elif job.status == _GENERATING_REPORT:
+        operation = "report"
+    elif job.status == _REVIEWING:
+        operation = "review"
+    elif job.status == _REVISING:
+        operation = "revision"
+    else:
+        operation = "discovery"
+    return operation, (
+        job.current_iteration
+        if job is not None and operation not in ("review", "revision")
+        else None
+    )
 
 
 async def record_model_call(

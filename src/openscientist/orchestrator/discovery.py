@@ -44,6 +44,12 @@ from openscientist.orchestrator.report import (
     _ReportOutcome,
     _run_report_generation_phase,
 )
+from openscientist.peer_review.orchestrator import (
+    PeerReviewCancelledError,
+    PeerReviewRunError,
+    run_peer_review,
+)
+from openscientist.peer_review.summary import generate_review_summary
 from openscientist.providers.base import Provider
 from openscientist.settings import get_settings
 from openscientist.transcript import TranscriptEntry, save_transcript
@@ -361,6 +367,10 @@ async def _load_runtime_context(job_dir: Path) -> dict[str, Any]:
         "description": getattr(job, "description", None),
         "max_iterations": job.max_iterations,
         "use_hypotheses": bool(job.use_hypotheses),
+        "peer_review_enabled": bool(job.peer_review_enabled),
+        "peer_review_literature_rounds": job.peer_review_literature_rounds,
+        "peer_review_qa_pairs_per_criterion": job.peer_review_qa_pairs_per_criterion,
+        "peer_review_iterations": job.peer_review_iterations,
         "investigation_mode": job.investigation_mode,
         "data_files": resolved_files,
     }
@@ -375,7 +385,11 @@ async def _finalize_executor(executor: AbstractAgent[Provider]) -> None:
 
 
 async def _build_and_prepare_executor(
-    job_dir: Path, runtime: dict[str, Any]
+    job_dir: Path,
+    runtime: dict[str, Any],
+    *,
+    status_allowed_from: tuple[str, ...] = ("running",),
+    set_running: bool = True,
 ) -> AbstractAgent[Provider]:
     """Build the agent executor and run backend setup, marking the job running.
 
@@ -392,7 +406,9 @@ async def _build_and_prepare_executor(
         data_files=all_data_files,
     )
     executor.apply_runtime_environment()
-    if not await update_job_status(job_dir, "running", allowed_from=("running",)):
+    if set_running and not await update_job_status(
+        job_dir, "running", allowed_from=status_allowed_from
+    ):
         raise _DiscoveryCancelledError(f"Job {job_dir.name} is no longer running")
     await executor.prepare_job_workspace(use_hypotheses=use_hypotheses)
     # Resolve the model's context window once per job, off the event loop (the
@@ -509,8 +525,79 @@ async def run_discovery_async(job_dir: Path) -> dict[str, Any]:
             job_dir=job_dir,
             research_question=runtime["research_question"],
             description=runtime.get("description"),
+            render_outputs=not runtime.get("peer_review_enabled", False),
         )
         report_outcome = await _explained(job_id, report_outcome)
+        if not report_outcome.success:
+            final_status = await _persist_final_status(job_dir, report_outcome, stop_note=stop_note)
+            ks = await KnowledgeState.load_from_database(job_id)
+            return {
+                "job_id": job_id,
+                "status": final_status,
+                "iterations": ks.data["iteration"],
+                "findings": len(ks.data["findings"]),
+            }
+
+        if runtime.get("peer_review_enabled", False):
+            try:
+                await run_peer_review(job_dir=job_dir, runtime=runtime)
+            except PeerReviewCancelledError:
+                raise
+            except PeerReviewRunError as exc:
+                logger.error("Peer review failed for job %s: %s", job_id, exc, exc_info=True)
+                message = f"Peer {exc.failed_phase.value} failed: {exc}"
+                await update_job_status(
+                    job_dir,
+                    "failed",
+                    error_message=message,
+                    failed_phase=exc.failed_phase,
+                    allowed_from=("generating_report", "reviewing", "revising"),
+                )
+                ks = await KnowledgeState.load_from_database(job_id)
+                return {
+                    "job_id": job_id,
+                    "status": "failed",
+                    "iterations": ks.data["iteration"],
+                    "findings": len(ks.data["findings"]),
+                    "error": message,
+                }
+
+            try:
+                await generate_review_summary(job_dir=job_dir, runtime=runtime)
+            except Exception as exc:
+                message = f"Peer review summary failed: {exc}"
+                logger.error(message, exc_info=True)
+                await update_job_status(
+                    job_dir,
+                    "failed",
+                    error_message=message,
+                    failed_phase=FailedPhase.REVIEW,
+                    allowed_from=("reviewing", "revising"),
+                )
+                ks = await KnowledgeState.load_from_database(job_id)
+                return {
+                    "job_id": job_id,
+                    "status": "failed",
+                    "iterations": ks.data["iteration"],
+                    "findings": len(ks.data["findings"]),
+                    "error": message,
+                }
+
+            await _finalize_executor(executor)
+            executor = await _build_and_prepare_executor(
+                job_dir,
+                runtime,
+                set_running=False,
+            )
+            report_outcome = await _run_report_generation_phase(
+                executor=executor,
+                job_dir=job_dir,
+                research_question=runtime["research_question"],
+                description=runtime.get("description"),
+                allowed_from=("reviewing", "revising"),
+            )
+            report_outcome = await _explained(job_id, report_outcome)
+
         final_status = await _persist_final_status(job_dir, report_outcome, stop_note=stop_note)
         ks = await KnowledgeState.load_from_database(job_id)
         return {
@@ -522,6 +609,16 @@ async def run_discovery_async(job_dir: Path) -> dict[str, Any]:
 
     except _DiscoveryCancelledError:
         logger.info("Discovery cancelled for job %s", job_id)
+        ks = await KnowledgeState.load_from_database(job_id)
+        return {
+            "job_id": job_id,
+            "status": "cancelled",
+            "iterations": ks.data["iteration"],
+            "findings": len(ks.data["findings"]),
+        }
+
+    except PeerReviewCancelledError:
+        logger.info("Peer review cancelled for job %s", job_id)
         ks = await KnowledgeState.load_from_database(job_id)
         return {
             "job_id": job_id,
@@ -558,6 +655,107 @@ async def run_discovery_async(job_dir: Path) -> dict[str, Any]:
 
     finally:
         await _finalize_executor(executor)
+
+
+async def retry_peer_review_async(job_dir: Path) -> dict[str, Any]:
+    """Resume peer review, revision, summary and the revised report."""
+    job_dir = Path(job_dir)
+    runtime = await _load_runtime_context(job_dir)
+    job_id = runtime["job_id"]
+    executor: AbstractAgent[Provider] | None = None
+    logger.info("Retrying peer review for job %s", job_id)
+
+    try:
+        if not runtime["peer_review_enabled"]:
+            raise ValueError("Peer review is not enabled for this job")
+        if not await update_job_status(job_dir, "reviewing", allowed_from=("failed",)):
+            raise _DiscoveryCancelledError(f"Job {job_id} could not resume")
+
+        await run_peer_review(job_dir=job_dir, runtime=runtime)
+        await generate_review_summary(job_dir=job_dir, runtime=runtime)
+
+        executor = await _build_and_prepare_executor(
+            job_dir,
+            runtime,
+            set_running=False,
+        )
+        report_outcome = await _run_report_generation_phase(
+            executor=executor,
+            job_dir=job_dir,
+            research_question=runtime["research_question"],
+            description=runtime.get("description"),
+            allowed_from=("reviewing", "revising"),
+        )
+        report_outcome = await _explained(job_id, report_outcome)
+        final_status = await _persist_final_status(job_dir, report_outcome)
+        ks = await KnowledgeState.load_from_database(job_id)
+        return {
+            "job_id": job_id,
+            "status": final_status,
+            "iterations": ks.data["iteration"],
+            "findings": len(ks.data["findings"]),
+        }
+    except (PeerReviewCancelledError, _DiscoveryCancelledError):
+        ks = await KnowledgeState.load_from_database(job_id)
+        return {
+            "job_id": job_id,
+            "status": "cancelled",
+            "iterations": ks.data["iteration"],
+            "findings": len(ks.data["findings"]),
+        }
+    except PeerReviewRunError as exc:
+        message = f"Peer {exc.failed_phase.value} failed: {exc}"
+        await update_job_status(
+            job_dir,
+            "failed",
+            error_message=message,
+            failed_phase=exc.failed_phase,
+            allowed_from=("reviewing", "revising", "generating_report"),
+        )
+        ks = await KnowledgeState.load_from_database(job_id)
+        return {
+            "job_id": job_id,
+            "status": "failed",
+            "iterations": ks.data["iteration"],
+            "findings": len(ks.data["findings"]),
+            "error": message,
+        }
+    except Exception as exc:
+        logger.error("Peer review retry failed for %s", job_id, exc_info=True)
+        from openscientist.orchestrator.iteration import _get_job_status
+
+        status = await _get_job_status(job_id)
+        failed_phase = (
+            FailedPhase.REPORT
+            if status == "generating_report"
+            else FailedPhase.REVISION
+            if status == "revising"
+            else FailedPhase.REVIEW
+        )
+        await update_job_status(
+            job_dir,
+            "failed",
+            error_message=str(exc),
+            failed_phase=failed_phase,
+            allowed_from=("reviewing", "revising", "generating_report"),
+        )
+        try:
+            ks = await KnowledgeState.load_from_database(job_id)
+            iterations = ks.data["iteration"]
+            findings = len(ks.data["findings"])
+        except Exception:
+            iterations = 0
+            findings = 0
+        return {
+            "job_id": job_id,
+            "status": "failed",
+            "iterations": iterations,
+            "findings": findings,
+            "error": str(exc),
+        }
+    finally:
+        if executor is not None:
+            await _finalize_executor(executor)
 
 
 def _save_transcript(path: Path, transcript: list[TranscriptEntry]) -> None:
