@@ -221,6 +221,38 @@ def list_job_files(job_dir: Path, relative: str | os.PathLike[str]) -> list[str]
         os.close(dir_fd)
 
 
+def ensure_job_directory(job_dir: Path, relative: str | os.PathLike[str]) -> None:
+    """Create ``relative`` inside ``job_dir`` without following any symlink.
+
+    Existing directories are accepted. A file or symlink at any component is
+    refused, so an agent cannot redirect a server-side write outside the job.
+    """
+    parts = _validate_parts(relative, allow_empty=True)
+    open_fds: list[int] = []
+    try:
+        open_fds.append(os.open(os.fspath(job_dir), os.O_RDONLY | os.O_DIRECTORY))
+        for part in parts:
+            try:
+                os.mkdir(part, 0o755, dir_fd=open_fds[-1])
+            except FileExistsError:
+                pass
+            fd = os.open(
+                part,
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY | os.O_NONBLOCK,
+                dir_fd=open_fds[-1],
+            )
+            os.close(open_fds.pop())
+            open_fds.append(fd)
+    except OSError as exc:
+        raise JobFileError(f"cannot create directory {job_dir.joinpath(*parts)}: {exc}") from exc
+    finally:
+        for fd in open_fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 def _create_and_write_fd(dir_fd: int, name: str, payload: bytes) -> None:
     """Create ``name`` fresh (refusing a planted entry) and write payload,
     addressing ``dir_fd`` so no parent of ``name`` is path-resolved."""
