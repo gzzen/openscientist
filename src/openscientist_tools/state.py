@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -32,6 +32,7 @@ class ToolServerState(BaseSettings):
     # split on `os.pathsep`.
     data_files: Annotated[tuple[Path, ...], NoDecode] = ()
     use_hypotheses: bool = False
+    tool_role: Literal["discovery", "review", "revision"] = "discovery"
 
     @field_validator("data_files", mode="before")
     @classmethod

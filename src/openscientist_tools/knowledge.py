@@ -24,8 +24,11 @@ async def update_knowledge_state(
     interpretation: str = "",
     description: str = "",
     citations: list[dict[str, str]] | None = None,
+    finding_id: str = "",
+    supporting_hypotheses: list[str] | None = None,
+    review_issue_id: str = "",
 ) -> str:
-    """Record a confirmed finding to the knowledge graph.
+    """Record a finding, or in revision mode update one by stable ID.
 
     Args:
         title: Finding title (concise description)
@@ -38,28 +41,64 @@ async def update_knowledge_state(
             - snippet: Exact quote from the paper's abstract
             - explanation: Why this quote supports the finding
             Snippets are validated against stored abstracts at recording time.
+        finding_id: Existing finding ID to revise. The title and ID stay fixed.
+        supporting_hypotheses: Hypothesis IDs supported by a new finding.
+        review_issue_id: Review issue that motivated this record or revision.
 
     Returns:
         Confirmation with finding number and citation validation results
     """
     ks = await KnowledgeState.load_from_database(STATE.job_id)
-    finding_id = ks.add_finding(title=title, evidence=evidence, citations=citations)
-    for f in ks.data["findings"]:
-        if f["id"] == finding_id:
-            f["biological_interpretation"] = interpretation
-            break
+    if finding_id:
+        if not review_issue_id:
+            return "❌ A finding revision must name its review_issue_id"
+        try:
+            ks.revise_finding(
+                finding_id,
+                evidence=evidence,
+                interpretation=interpretation,
+                citations=citations,
+                issue_id=review_issue_id,
+                change_evidence=description or evidence,
+            )
+        except ValueError as exc:
+            return f"❌ {exc}"
+        recorded_id = finding_id
+        action = "revise_finding"
+    elif review_issue_id:
+        recorded_id = ks.record_review_issue(
+            issue_id=review_issue_id,
+            title=title,
+            evidence=evidence,
+            interpretation=interpretation,
+            citations=citations,
+        )
+        action = "record_review_issue"
+    else:
+        recorded_id = ks.add_finding(
+            title=title,
+            evidence=evidence,
+            supporting_hypotheses=supporting_hypotheses,
+            citations=citations,
+        )
+        for finding in ks.data["findings"]:
+            if finding["id"] == recorded_id:
+                finding["biological_interpretation"] = interpretation
+                break
+        action = "update_knowledge_state"
     ks.log_analysis(
-        action="update_knowledge_state",
-        finding_id=finding_id,
+        action=action,
+        finding_id=recorded_id,
         title=title,
         description=description,
+        review_issue_id=review_issue_id or None,
     )
     await ks.save_to_database(STATE.job_id)
     finding_count = len(ks.data["findings"])
 
-    parts = [f"✅ Finding #{finding_count} recorded: {title}"]
+    parts = [f"✅ Finding #{finding_count} recorded: {title} ({recorded_id})"]
     for f in ks.data["findings"]:
-        if f["id"] == finding_id:
+        if f["id"] == recorded_id:
             for c in f.get("citations", []):
                 status = c.get("validation_status", "unchecked")
                 pmid = c.get("pmid", "?")
@@ -94,6 +133,8 @@ async def update_hypothesis(
     p_value: str = "",
     effect_size: str = "",
     conclusion: str = "",
+    review_issue_id: str = "",
+    review_evidence: str = "",
 ) -> str:
     """Update a hypothesis with test results.
 
@@ -107,6 +148,8 @@ async def update_hypothesis(
         p_value: P-value from statistical test (as string, e.g., "p=0.003")
         effect_size: Effect size (e.g., "Cohen's d=0.8", "r=0.45")
         conclusion: What this means for the research question
+        review_issue_id: Review issue that motivated this update in revision mode.
+        review_evidence: Evidence supporting the reviewed status change.
 
     Returns:
         Confirmation of update
@@ -127,7 +170,17 @@ async def update_hypothesis(
         }
 
     try:
-        ks.update_hypothesis(hypothesis_id=hypothesis_id, updates=updates)
+        if STATE.tool_role == "revision":
+            if not review_issue_id:
+                return "❌ A reviewed hypothesis update must name its review_issue_id"
+            ks.revise_hypothesis(
+                hypothesis_id,
+                updates,
+                issue_id=review_issue_id,
+                evidence=review_evidence or result_summary,
+            )
+        else:
+            ks.update_hypothesis(hypothesis_id=hypothesis_id, updates=updates)
     except ValueError as e:
         return f"❌ {e}"
 
@@ -136,6 +189,7 @@ async def update_hypothesis(
         hypothesis_id=hypothesis_id,
         status=status,
         result_summary=result_summary,
+        review_issue_id=review_issue_id or None,
     )
     await ks.save_to_database(STATE.job_id)
 
@@ -143,8 +197,11 @@ async def update_hypothesis(
     return f"{emoji} Hypothesis {hypothesis_id} updated to '{status}'"
 
 
-mcp.tool()(update_knowledge_state)
+if STATE.tool_role in ("discovery", "revision"):
+    mcp.tool()(update_knowledge_state)
 
-if STATE.use_hypotheses:
+if STATE.use_hypotheses and STATE.tool_role == "discovery":
     mcp.tool()(add_hypothesis)
+
+if STATE.use_hypotheses and STATE.tool_role in ("discovery", "revision"):
     mcp.tool()(update_hypothesis)

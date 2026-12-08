@@ -108,14 +108,22 @@ async def upsert_hypotheses(state: KnowledgeState, session: AsyncSession, job_uu
                     rationale=f"Proposed by {hypothesis_data.get('proposed_by', 'agent')}",
                     test_strategy=hypothesis_data.get("test_code"),
                     supporting_evidence=sanitize_for_json(
-                        {"result": hypothesis_data.get("result")}
+                        {
+                            "result": hypothesis_data.get("result"),
+                            "review_history": hypothesis_data.get("review_history", []),
+                        }
                     ),
                 )
             )
             continue
         existing.status = hypothesis_data["status"]
         existing.test_strategy = hypothesis_data.get("test_code")
-        existing.supporting_evidence = sanitize_for_json({"result": hypothesis_data.get("result")})
+        existing.supporting_evidence = sanitize_for_json(
+            {
+                "result": hypothesis_data.get("result"),
+                "review_history": hypothesis_data.get("review_history", []),
+            }
+        )
 
 
 def finding_payload(finding_data: dict[str, Any]) -> dict[str, Any]:
@@ -127,6 +135,10 @@ def finding_payload(finding_data: dict[str, Any]) -> dict[str, Any]:
         "plots": finding_data.get("plots", []),
         "biological_interpretation": finding_data.get("biological_interpretation", ""),
         "citations": finding_data.get("citations", []),
+        "finding_type": finding_data.get("finding_type", "observation"),
+        "review_issue_id": finding_data.get("review_issue_id"),
+        "review_issue_status": finding_data.get("review_issue_status"),
+        "review_history": finding_data.get("review_history", []),
     }
 
 
@@ -397,6 +409,11 @@ async def load_hypotheses(session: AsyncSession, job_uuid: UUID, ks: KnowledgeSt
                     else None
                 ),
                 "spawned_hypotheses": [],
+                "review_history": (
+                    hypothesis.supporting_evidence.get("review_history", [])
+                    if hypothesis.supporting_evidence
+                    else []
+                ),
             }
         )
 
@@ -419,6 +436,10 @@ async def load_findings(session: AsyncSession, job_uuid: UUID, ks: KnowledgeStat
                 "plots": finding_data.get("plots", []),
                 "biological_interpretation": finding_data.get("biological_interpretation", ""),
                 "citations": finding_data.get("citations", []),
+                "finding_type": finding_data.get("finding_type", finding.finding_type),
+                "review_issue_id": finding_data.get("review_issue_id"),
+                "review_issue_status": finding_data.get("review_issue_status"),
+                "review_history": finding_data.get("review_history", []),
             }
         )
 

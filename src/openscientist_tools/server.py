@@ -15,11 +15,11 @@ def ping(message: str = "hello") -> str:
     return f"pong: {message} from job {STATE.job_id}"
 
 
-from openscientist_tools import (  # noqa: F401, E402
-    code_exec,
-    document,
-    job_meta,
-    knowledge,
-    phenix,
-    pubmed,
-)
+from openscientist_tools import code_exec, document, pubmed  # noqa: F401, E402
+
+if STATE.tool_role == "discovery":
+    from openscientist_tools import job_meta, knowledge, phenix  # noqa: F401, E402
+elif STATE.tool_role == "review":
+    from openscientist_tools import review_result  # noqa: F401, E402
+else:
+    from openscientist_tools import knowledge, revision  # noqa: F401, E402

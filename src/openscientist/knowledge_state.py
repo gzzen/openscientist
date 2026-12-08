@@ -2,6 +2,7 @@
 Knowledge state management for OpenScientist.
 """
 
+import copy
 from datetime import UTC, datetime
 from typing import Any
 
@@ -58,6 +59,7 @@ class KnowledgeState:
             "test_code": None,
             "result": None,
             "spawned_hypotheses": [],
+            "review_history": [],
         }
 
         self.data["hypotheses"].append(hypothesis)
@@ -69,6 +71,32 @@ class KnowledgeState:
             if hyp["id"] == hypothesis_id:
                 hyp.update(updates)
                 return
+        raise ValueError(f"Hypothesis {hypothesis_id} not found")
+
+    def revise_hypothesis(
+        self,
+        hypothesis_id: str,
+        updates: dict[str, Any],
+        *,
+        issue_id: str,
+        evidence: str,
+    ) -> None:
+        """Update a hypothesis and retain its reviewed before/after state."""
+        for hypothesis in self.data["hypotheses"]:
+            if hypothesis["id"] != hypothesis_id:
+                continue
+            previous = copy.deepcopy(hypothesis)
+            hypothesis.update(updates)
+            hypothesis.setdefault("review_history", []).append(
+                {
+                    "issue_id": issue_id,
+                    "previous_state": previous,
+                    "new_state": copy.deepcopy(hypothesis),
+                    "evidence": evidence,
+                    "timestamp": datetime.now(UTC).isoformat(),
+                }
+            )
+            return
         raise ValueError(f"Hypothesis {hypothesis_id} not found")
 
     def add_finding(
@@ -98,10 +126,95 @@ class KnowledgeState:
             "plots": plots or [],
             "biological_interpretation": "",
             "citations": validated_citations,
+            "finding_type": "observation",
+            "review_history": [],
         }
 
         self.data["findings"].append(finding)
         return finding_id
+
+    def revise_finding(
+        self,
+        finding_id: str,
+        *,
+        evidence: str | None = None,
+        interpretation: str | None = None,
+        citations: list[dict[str, str]] | None = None,
+        issue_id: str,
+        change_evidence: str,
+    ) -> None:
+        """Change finding evidence while preserving its id and title."""
+        for finding in self.data["findings"]:
+            if finding["id"] != finding_id:
+                continue
+            previous = copy.deepcopy(finding)
+            if evidence is not None:
+                finding["evidence"] = evidence
+            if interpretation is not None:
+                finding["biological_interpretation"] = interpretation
+            if citations is not None:
+                finding["citations"] = [self.validate_citation(c) for c in citations]
+            finding.setdefault("review_history", []).append(
+                {
+                    "issue_id": issue_id,
+                    "previous_state": previous,
+                    "new_state": copy.deepcopy(finding),
+                    "evidence": change_evidence,
+                    "timestamp": datetime.now(UTC).isoformat(),
+                }
+            )
+            return
+        raise ValueError(f"Finding {finding_id} not found")
+
+    def record_review_issue(
+        self,
+        *,
+        issue_id: str,
+        title: str,
+        evidence: str,
+        interpretation: str = "",
+        citations: list[dict[str, str]] | None = None,
+    ) -> str:
+        """Record a concern that has no defensible hypothesis mapping."""
+        for finding in self.data["findings"]:
+            if finding.get("review_issue_id") == issue_id:
+                return str(finding["id"])
+        finding_id = self.add_finding(title=title, evidence=evidence, citations=citations)
+        for finding in self.data["findings"]:
+            if finding["id"] != finding_id:
+                continue
+            finding["finding_type"] = "review_issue"
+            finding["review_issue_id"] = issue_id
+            finding["review_issue_status"] = "unresolved"
+            finding["biological_interpretation"] = interpretation
+            finding["review_history"] = [
+                {
+                    "issue_id": issue_id,
+                    "previous_state": None,
+                    "new_state": copy.deepcopy(finding),
+                    "evidence": evidence,
+                    "timestamp": datetime.now(UTC).isoformat(),
+                }
+            ]
+            break
+        return finding_id
+
+    def set_review_issue_status(self, issue_id: str, status: str, *, resolution: str = "") -> None:
+        for finding in self.data["findings"]:
+            if finding.get("review_issue_id") != issue_id:
+                continue
+            previous = copy.deepcopy(finding)
+            finding["review_issue_status"] = status
+            finding.setdefault("review_history", []).append(
+                {
+                    "issue_id": issue_id,
+                    "previous_state": previous,
+                    "new_state": copy.deepcopy(finding),
+                    "evidence": resolution,
+                    "timestamp": datetime.now(UTC).isoformat(),
+                }
+            )
+            return
 
     def validate_citation(self, citation: dict[str, str]) -> dict[str, str]:
         """Validate a citation snippet against the stored abstract.
@@ -255,17 +368,17 @@ class KnowledgeState:
             "",
             "## Progress",
             f"- Hypotheses tested: {len([h for h in self.data['hypotheses'] if h['status'] != 'pending'])}",
-            f"- Findings confirmed: {len(self.data['findings'])}",
+            f"- Findings confirmed: {len(self.confirmed_findings)}",
             f"- Literature reviewed: {len(self.data['literature'])}",
             "",
         ]
 
         # Recent findings
-        if self.data["findings"]:
+        if self.confirmed_findings:
             summary_parts.append("## Recent Findings")
             summary_parts.extend(
                 f"- **{finding['title']}**: {finding['evidence']}"
-                for finding in self.data["findings"][-3:]
+                for finding in self.confirmed_findings[-3:]
             )
             summary_parts.append("")
 
@@ -285,6 +398,18 @@ class KnowledgeState:
             summary_parts.append("")
 
         return "\n".join(summary_parts)
+
+    @property
+    def confirmed_findings(self) -> list[dict[str, Any]]:
+        """Findings that may support claims, excluding unresolved review concerns."""
+        return [
+            finding
+            for finding in self.data["findings"]
+            if not (
+                finding.get("finding_type") == "review_issue"
+                and finding.get("review_issue_status") == "unresolved"
+            )
+        ]
 
     def get_report_outline(self, *, budget_chars: int | None = None) -> str:
         """Get an outline of accumulated knowledge for the report prompt.
@@ -326,7 +451,7 @@ class KnowledgeState:
         supported = [h for h in all_hyps if h["status"] == "supported"]
         rejected = [h for h in all_hyps if h["status"] == "rejected"]
         parts.append("## Progress")
-        parts.append(f"- {len(self.data['findings'])} findings confirmed")
+        parts.append(f"- {len(self.confirmed_findings)} findings confirmed")
         parts.append(
             f"- {len(all_hyps)} hypotheses ({len(supported)} supported, {len(rejected)} rejected)"
         )
@@ -337,11 +462,12 @@ class KnowledgeState:
         parts.extend(timeline_lines)
         parts.extend(findings_lines)
         parts.extend(hypotheses_lines)
+        parts.extend(self._outline_review_changes_lines())
 
         # Cited papers get title+PMID only, since the citation snippet is the
         # grounding. Uncited papers include full abstracts as fallback.
         cited_pmids: set[str] = set()
-        for finding in self.data["findings"]:
+        for finding in self.confirmed_findings:
             for c in finding.get("citations", []):
                 if c.get("pmid"):
                     cited_pmids.add(str(c["pmid"]))
@@ -416,11 +542,11 @@ class KnowledgeState:
     def _outline_findings_lines(self) -> tuple[list[str], int]:
         """Findings with their evidence, interpretation and citations, and the
         characters the interpretations add."""
-        if not self.data["findings"]:
+        if not self.confirmed_findings:
             return [], 0
         lines = ["## Findings"]
         added = 0
-        for finding in self.data["findings"]:
+        for finding in self.confirmed_findings:
             lines.append(f"- {finding['id']}: {finding['title']}")
             if finding.get("evidence"):
                 lines.append(f"  Statistical evidence: {finding['evidence']}")
@@ -438,6 +564,44 @@ class KnowledgeState:
                     lines.append(f"    → {explanation}")
         lines.append("")
         return lines, added
+
+    def _outline_review_changes_lines(self) -> list[str]:
+        changes: list[str] = []
+        for hypothesis in self.data["hypotheses"]:
+            for revision in hypothesis.get("review_history", []):
+                changes.append(
+                    f"- {hypothesis['id']}: issue {revision.get('issue_id')} — "
+                    f"{revision.get('evidence', '')}"
+                )
+        for finding in self.data["findings"]:
+            for revision in finding.get("review_history", []):
+                changes.append(
+                    f"- {finding['id']}: issue {revision.get('issue_id')} — "
+                    f"{revision.get('evidence', '')}"
+                )
+        unresolved = [
+            finding
+            for finding in self.data["findings"]
+            if finding.get("finding_type") == "review_issue"
+            and finding.get("review_issue_status") == "unresolved"
+        ]
+        if not changes and not unresolved:
+            return []
+        lines = ["## Review-Driven Changes", *changes]
+        if unresolved:
+            lines.extend(
+                [
+                    "",
+                    "## Unresolved Review Concerns",
+                    *(
+                        f"- {finding.get('review_issue_id', finding['id'])}: "
+                        f"{finding['title']} — {finding['evidence']}"
+                        for finding in unresolved
+                    ),
+                ]
+            )
+        lines.append("")
+        return lines
 
     def _outline_hypotheses_lines(self) -> tuple[list[str], int]:
         """Hypotheses with their status and test result, and the characters the

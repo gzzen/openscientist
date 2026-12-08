@@ -23,29 +23,31 @@ async def search_pubmed(query: str, max_results: int = 10, description: str = ""
     Returns:
         Formatted list of papers with titles, abstracts, and PMIDs
     """
-    ks = await KnowledgeState.load_from_database(STATE.job_id)
-
-    short_query = query[:60] + "..." if len(query) > 60 else query
-    ks.set_agent_status(f"Searching PubMed: {short_query}")
-    await ks.save_to_database(STATE.job_id)
+    ks = None
+    if STATE.tool_role == "discovery":
+        ks = await KnowledgeState.load_from_database(STATE.job_id)
+        short_query = query[:60] + "..." if len(query) > 60 else query
+        ks.set_agent_status(f"Searching PubMed: {short_query}")
+        await ks.save_to_database(STATE.job_id)
 
     papers = await asyncio.to_thread(_backend_search_pubmed, query, max_results=max_results)
 
-    for paper in papers:
-        ks.add_literature(
-            pmid=paper["pmid"],
-            title=paper["title"],
-            abstract=paper["abstract"],
-            search_query=query,
-        )
+    if ks is not None:
+        for paper in papers:
+            ks.add_literature(
+                pmid=paper["pmid"],
+                title=paper["title"],
+                abstract=paper["abstract"],
+                search_query=query,
+            )
 
-    ks.log_analysis(
-        action="search_pubmed",
-        query=query,
-        results_count=len(papers),
-        description=description,
-    )
-    await ks.save_to_database(STATE.job_id)
+        ks.log_analysis(
+            action="search_pubmed",
+            query=query,
+            results_count=len(papers),
+            description=description,
+        )
+        await ks.save_to_database(STATE.job_id)
 
     if not papers:
         return f"No papers found for query: '{query}'"

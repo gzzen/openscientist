@@ -130,7 +130,11 @@ async def execute_code(code: str, language: str = "python", description: str = "
     if load_error and language not in ("rust", "sparql"):
         return f"❌ ERROR: Cannot execute code - data file failed to load.\n\n{load_error}"
 
-    ks = await KnowledgeState.load_from_database(STATE.job_id)
+    ks = (
+        await KnowledgeState.load_from_database(STATE.job_id)
+        if STATE.tool_role == "discovery"
+        else None
+    )
 
     lang_label = {"python": "Python", "rust": "Rust", "sparql": "SPARQL"}.get(language, language)
     status_msg = f"Running {lang_label} script" if language != "sparql" else "Running SPARQL query"
@@ -139,8 +143,9 @@ async def execute_code(code: str, language: str = "python", description: str = "
         status_msg = (
             f"Running {lang_label} {'query' if language == 'sparql' else 'script'}: {suffix}"
         )
-    ks.set_agent_status(status_msg)
-    await ks.save_to_database(STATE.job_id)
+    if ks is not None:
+        ks.set_agent_status(status_msg)
+        await ks.save_to_database(STATE.job_id)
 
     provenance_dir = STATE.job_dir / "provenance"
     provenance_dir.mkdir(parents=True, exist_ok=True)
@@ -176,7 +181,7 @@ async def execute_code(code: str, language: str = "python", description: str = "
                 data_path=primary_data_path,
                 data_files=data_files,
                 description=description,
-                iteration=int(ks.data["iteration"]),
+                iteration=int(ks.data["iteration"]) if ks is not None else 0,
                 timeout=60,
             )
         else:
@@ -187,21 +192,22 @@ async def execute_code(code: str, language: str = "python", description: str = "
                 job_id=job_id,
                 output_dir=host_output_dir,
                 description=description,
-                iteration=int(ks.data["iteration"]),
+                iteration=int(ks.data["iteration"]) if ks is not None else 0,
                 timeout=300 if language == "rust" else 60,
             )
     except BrokerError as exc:
         return f"❌ ERROR: code execution service unavailable: {exc}"
 
-    ks.log_analysis(
-        action="execute_code",
-        code=code,
-        description=description,
-        output=result.get("output", ""),
-        success=result["success"],
-        execution_time=result["execution_time"],
-        plots=result.get("plots", []),
-    )
-    await ks.save_to_database(STATE.job_id)
+    if ks is not None:
+        ks.log_analysis(
+            action="execute_code",
+            code=code,
+            description=description,
+            output=result.get("output", ""),
+            success=result["success"],
+            execution_time=result["execution_time"],
+            plots=result.get("plots", []),
+        )
+        await ks.save_to_database(STATE.job_id)
 
     return format_execution_result(result)
