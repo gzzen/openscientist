@@ -31,29 +31,29 @@ RUN groupadd --gid ${AGENT_GID} jobs \
 
 WORKDIR /app
 
-# Copy project files (README.md required by pyproject.toml readme field)
-COPY pyproject.toml README.md uv.lock ./
-COPY src/ ./src/
-
-# Install dependencies including claude-agent-sdk and openai-codex (both listed
-# in pyproject.toml). openai-codex brings the codex binary it is pinned to.
-RUN uv export --locked --no-dev --no-emit-project --format requirements-txt \
-        -o /tmp/requirements.txt \
-    && uv pip install --system -r /tmp/requirements.txt \
-    && uv pip install --system --no-deps -e . \
-    && rm /tmp/requirements.txt
-
 # omp harness CLI (OPENSCIENTIST_HARNESS=omp): pinned static binary onto PATH.
+# Placed before COPY src/ so code edits do not invalidate this download layer.
 # The checksum is the release asset digest, not just the tag: a git tag is
 # mutable and can be repointed at different bytes without this file changing,
 # and this binary runs with the job's database credentials in its environment.
 ARG OMP_VERSION=v18.12.6
 ARG OMP_SHA256=85d9daf3a05fc76e8cd425ae1904eb576af8d21cc85fcf4690742626e07ccfa4
 ARG OMP_RELEASE_BASE=https://github.com/can1357/oh-my-pi/releases/download
-RUN curl -fsSL "${OMP_RELEASE_BASE}/${OMP_VERSION}/omp-linux-x64" -o /tmp/omp \
+RUN curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors \
+        "${OMP_RELEASE_BASE}/${OMP_VERSION}/omp-linux-x64" -o /tmp/omp \
     && echo "${OMP_SHA256}  /tmp/omp" | sha256sum -c - \
     && install -m 0755 /tmp/omp /usr/local/bin/omp \
     && rm /tmp/omp
+
+# Copy project metadata first so dependency install stays cached across src/ edits.
+COPY pyproject.toml README.md uv.lock ./
+RUN uv export --locked --no-dev --no-emit-project --format requirements-txt \
+        -o /tmp/requirements.txt \
+    && uv pip install --system -r /tmp/requirements.txt \
+    && rm /tmp/requirements.txt
+
+COPY src/ ./src/
+RUN uv pip install --system --no-deps -e .
 
 # Copy agent entrypoint
 COPY docker/agent-entrypoint.py /agent-entrypoint.py
