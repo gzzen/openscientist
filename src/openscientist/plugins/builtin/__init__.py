@@ -4,8 +4,22 @@ from __future__ import annotations
 
 from typing import Any
 
-# Maps short plugin name -> plugin class or factory callable.
-# Built-in plugins (such as review_agent in Milestone 3) register here.
-BUILTIN_PLUGINS: dict[str, Any] = {}
+from openscientist.plugins.builtin.review_agent import (
+    ReviewAgentConfig,
+    ReviewAgentPlugin,
+    ReviewDocument,
+    ReviewVerdict,
+)
 
-__all__ = ["BUILTIN_PLUGINS"]
+# Maps short plugin name -> plugin class or factory callable.
+BUILTIN_PLUGINS: dict[str, Any] = {
+    ReviewAgentPlugin.name: ReviewAgentPlugin,
+}
+
+__all__ = [
+    "BUILTIN_PLUGINS",
+    "ReviewAgentConfig",
+    "ReviewAgentPlugin",
+    "ReviewDocument",
+    "ReviewVerdict",
+]

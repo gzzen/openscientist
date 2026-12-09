@@ -1,5 +1,12 @@
 """Isolated lifecycle-hook plugin package for OpenScientist."""
 
+from openscientist.plugins.builtin import (
+    BUILTIN_PLUGINS,
+    ReviewAgentConfig,
+    ReviewAgentPlugin,
+    ReviewDocument,
+    ReviewVerdict,
+)
 from openscientist.plugins.contracts import (
     LIVE_REPORT_FILENAME,
     ArtifactKind,
@@ -47,6 +54,7 @@ from openscientist.plugins.workspace import (
 __all__ = [
     "ArtifactKind",
     "ArtifactRef",
+    "BUILTIN_PLUGINS",
     "BoundPlugin",
     "EVENTS_FILENAME",
     "EventRecord",
@@ -67,6 +75,10 @@ __all__ = [
     "PluginRunner",
     "PluginTimeoutError",
     "REPORTS_DIRNAME",
+    "ReviewAgentConfig",
+    "ReviewAgentPlugin",
+    "ReviewDocument",
+    "ReviewVerdict",
     "STAGE_RESULT_FILENAME",
     "STAGES_DIRNAME",
     "StagePlugin",
