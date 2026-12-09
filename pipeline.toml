@@ -1,0 +1,25 @@
+# OpenScientist lifecycle-hook pipeline configuration.
+#
+# Mounted read-only into the web service at /app/pipeline.toml and copied into
+# each newly created jobs/<job_id>/pipeline.toml (no Docker rebuild needed after
+# editing this file). Set enabled = true on a plugin below to activate it.
+
+[pipeline]
+max_revision_rounds = 2
+max_revision_iterations = 3
+default_timeout_seconds = 300.0
+
+[[plugins]]
+name = "review_agent"
+enabled = true
+hooks = ["after_report"]
+on_error = "warn"
+timeout_seconds = 180.0
+
+[plugins.config]
+# Optional model override (defaults to the active provider's OPENSCIENTIST_MODEL).
+# model = "deepseek-v4-pro"
+rubric = "strict"
+include_execution_logs = true
+temperature = 0.1
+max_output_tokens = 4096

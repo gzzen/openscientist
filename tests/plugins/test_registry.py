@@ -17,6 +17,7 @@ from openscientist.plugins.registry import (
     PIPELINE_CONFIG_ENV,
     PipelineConfig,
     PluginRegistry,
+    install_job_pipeline_config,
     load_pipeline_config,
 )
 
@@ -253,3 +254,48 @@ def test_registry_programmatic_registration_guards() -> None:
 
     with pytest.raises(PluginConfigError, match="timeout_seconds"):
         registry.register(plugin, name="bad_timeout", timeout_seconds=0)
+
+
+def test_repo_root_pipeline_toml_is_valid_and_disabled_by_default() -> None:
+    repo_toml = Path(__file__).resolve().parents[2] / "pipeline.toml"
+    cfg = load_pipeline_config(path=repo_toml, missing_ok=False)
+    assert cfg.pipeline.max_revision_rounds == 2
+    assert cfg.pipeline.max_revision_iterations == 3
+    assert [p.name for p in cfg.plugins] == ["review_agent"]
+    assert cfg.plugins[0].enabled is False
+    # Zero enabled plugins by default preserves stock OpenScientist behavior.
+    assert PluginRegistry.from_config(cfg).all_plugins() == ()
+
+
+def test_install_job_pipeline_config_resolution_and_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(PIPELINE_CONFIG_ENV, raising=False)
+    empty_cwd = tmp_path / "empty_cwd"
+    empty_cwd.mkdir()
+    monkeypatch.chdir(empty_cwd)
+
+    job_dir = tmp_path / "job-1"
+    job_dir.mkdir()
+    assert install_job_pipeline_config(job_dir) is None
+    assert not (job_dir / "pipeline.toml").exists()
+
+    # Falls back to cwd/pipeline.toml when present.
+    cwd_toml = empty_cwd / "pipeline.toml"
+    cwd_toml.write_text("[pipeline]\nmax_revision_rounds = 1\n", encoding="utf-8")
+    installed = install_job_pipeline_config(job_dir)
+    assert installed == job_dir / "pipeline.toml"
+    assert load_pipeline_config(workspace_dir=job_dir).pipeline.max_revision_rounds == 1
+
+    # Explicit OPENSCIENTIST_PIPELINE_CONFIG overrides cwd/pipeline.toml.
+    env_toml = tmp_path / "custom.toml"
+    env_toml.write_text("[pipeline]\nmax_revision_rounds = 4\n", encoding="utf-8")
+    monkeypatch.setenv(PIPELINE_CONFIG_ENV, str(env_toml))
+    install_job_pipeline_config(job_dir)
+    assert load_pipeline_config(workspace_dir=job_dir).pipeline.max_revision_rounds == 4
+
+    # Invalid TOML raises PluginConfigError before writing.
+    broken = tmp_path / "broken.toml"
+    broken.write_text("[pipeline\nbroken", encoding="utf-8")
+    with pytest.raises(PluginConfigError):
+        install_job_pipeline_config(job_dir, source=broken)

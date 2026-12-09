@@ -29,6 +29,7 @@ from openscientist.job_container.identity import (
     apply_job_ownership_tree,
 )
 from openscientist.knowledge_state import KnowledgeState
+from openscientist.plugins import install_job_pipeline_config
 
 logger = logging.getLogger(__name__)
 
@@ -143,6 +144,10 @@ def create_job(
     apply_job_ownership(job_dir / "data")
     (job_dir / "provenance").mkdir(exist_ok=True)
     apply_job_ownership(job_dir / "provenance")
+
+    pipeline_dest = install_job_pipeline_config(job_dir)
+    if pipeline_dest is not None:
+        apply_job_ownership(pipeline_dest)
 
     data_paths: list[Path] = []
     if data_files:

@@ -32,6 +32,7 @@ from openscientist.plugins.registry import (
     PipelineSettings,
     PluginEntryConfig,
     PluginRegistry,
+    install_job_pipeline_config,
     load_pipeline_config,
 )
 from openscientist.plugins.revision import (
@@ -90,6 +91,7 @@ __all__ = [
     "build_revision_prompt",
     "collect_review_artifacts",
     "collect_target_hypotheses",
+    "install_job_pipeline_config",
     "load_pipeline_config",
     "read_events",
     "validate_plugin_name",

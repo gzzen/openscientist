@@ -20,7 +20,7 @@ from openscientist.plugins.contracts import (
     PluginConfigError,
     StagePlugin,
 )
-from openscientist.plugins.workspace import validate_plugin_name
+from openscientist.plugins.workspace import _atomic_write_bytes, validate_plugin_name
 
 PIPELINE_CONFIG_ENV = "OPENSCIENTIST_PIPELINE_CONFIG"
 PIPELINE_CONFIG_FILENAME = "pipeline.toml"
@@ -132,6 +132,43 @@ def load_pipeline_config(
         return PipelineConfig.model_validate(raw_data)
     except ValidationError as exc:
         raise PluginConfigError(f"invalid pipeline config {resolved}: {exc}") from exc
+
+
+def install_job_pipeline_config(
+    job_dir: Path,
+    *,
+    source: Path | None = None,
+) -> Path | None:
+    """Copy a validated ``pipeline.toml`` into ``job_dir/pipeline.toml`` if one is configured.
+
+    Source resolution order: explicit ``source``, then ``OPENSCIENTIST_PIPELINE_CONFIG``,
+    then ``Path.cwd() / "pipeline.toml"``. Returns the destination path when installed,
+    or ``None`` when no source config is present.
+    """
+    resolved: Path | None = None
+    if source is not None:
+        resolved = Path(source)
+        if not resolved.exists():
+            raise PluginConfigError(f"pipeline configuration file not found: {resolved}")
+    else:
+        env_path = os.environ.get(PIPELINE_CONFIG_ENV)  # env-ok
+        if env_path:
+            resolved = Path(env_path)
+            if not resolved.exists():
+                raise PluginConfigError(f"pipeline configuration file not found: {resolved}")
+        else:
+            default_path = Path.cwd() / PIPELINE_CONFIG_FILENAME
+            if default_path.is_file() and not default_path.is_symlink():
+                resolved = default_path
+
+    if resolved is None:
+        return None
+
+    # Validate before copying so syntax/schema errors surface at job creation time.
+    load_pipeline_config(resolved, missing_ok=False)
+    dest = Path(job_dir) / PIPELINE_CONFIG_FILENAME
+    _atomic_write_bytes(dest, resolved.read_bytes())
+    return dest
 
 
 @dataclass(frozen=True)
