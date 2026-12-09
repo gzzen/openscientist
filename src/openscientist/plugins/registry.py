@@ -138,13 +138,24 @@ def install_job_pipeline_config(
     job_dir: Path,
     *,
     source: Path | None = None,
+    config: PipelineConfig | None = None,
 ) -> Path | None:
-    """Copy a validated ``pipeline.toml`` into ``job_dir/pipeline.toml`` if one is configured.
+    """Write a validated ``pipeline.toml`` into ``job_dir/pipeline.toml``.
 
-    Source resolution order: explicit ``source``, then ``OPENSCIENTIST_PIPELINE_CONFIG``,
-    then ``Path.cwd() / "pipeline.toml"``. Returns the destination path when installed,
-    or ``None`` when no source config is present.
+    Resolution order: explicit ``config`` model, then explicit ``source`` path,
+    then ``OPENSCIENTIST_PIPELINE_CONFIG``, then ``Path.cwd() / "pipeline.toml"``.
+    Returns the destination path when installed, or ``None`` when none is configured.
     """
+    dest = Path(job_dir) / PIPELINE_CONFIG_FILENAME
+    if config is not None:
+        from openscientist.plugins.profiles import dump_pipeline_toml
+
+        toml_text = dump_pipeline_toml(config)
+        _atomic_write_bytes(dest, toml_text.encode("utf-8"))
+        # Confirm serialized file round-trips cleanly.
+        load_pipeline_config(dest, missing_ok=False)
+        return dest
+
     resolved: Path | None = None
     if source is not None:
         resolved = Path(source)
@@ -166,7 +177,6 @@ def install_job_pipeline_config(
 
     # Validate before copying so syntax/schema errors surface at job creation time.
     load_pipeline_config(resolved, missing_ok=False)
-    dest = Path(job_dir) / PIPELINE_CONFIG_FILENAME
     _atomic_write_bytes(dest, resolved.read_bytes())
     return dest
 

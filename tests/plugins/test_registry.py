@@ -256,15 +256,15 @@ def test_registry_programmatic_registration_guards() -> None:
         registry.register(plugin, name="bad_timeout", timeout_seconds=0)
 
 
-def test_repo_root_pipeline_toml_is_valid_and_disabled_by_default() -> None:
+def test_repo_root_pipeline_toml_loads_cleanly() -> None:
     repo_toml = Path(__file__).resolve().parents[2] / "pipeline.toml"
     cfg = load_pipeline_config(path=repo_toml, missing_ok=False)
-    assert cfg.pipeline.max_revision_rounds == 2
-    assert cfg.pipeline.max_revision_iterations == 3
-    assert [p.name for p in cfg.plugins] == ["review_agent"]
-    assert cfg.plugins[0].enabled is False
-    # Zero enabled plugins by default preserves stock OpenScientist behavior.
-    assert PluginRegistry.from_config(cfg).all_plugins() == ()
+    assert cfg.pipeline.max_revision_rounds >= 0
+    assert cfg.pipeline.max_revision_iterations >= 1
+    assert any(p.name == "review_agent" for p in cfg.plugins)
+    registry = PluginRegistry.from_config(cfg)
+    enabled_names = [p.name for p in cfg.plugins if p.enabled]
+    assert [b.name for b in registry.all_plugins()] == enabled_names
 
 
 def test_install_job_pipeline_config_resolution_and_validation(

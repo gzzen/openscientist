@@ -29,7 +29,7 @@ from openscientist.job_container.identity import (
     apply_job_ownership_tree,
 )
 from openscientist.knowledge_state import KnowledgeState
-from openscientist.plugins import install_job_pipeline_config
+from openscientist.plugins import PipelineConfig, install_job_pipeline_config
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +104,7 @@ def create_job(
     max_iterations: int,
     jobs_dir: Path = Path("jobs"),
     owner_id: str | None = None,
+    pipeline_config: PipelineConfig | None = None,
 ) -> Path:
     """
     Create a new discovery job directory structure.
@@ -145,7 +146,7 @@ def create_job(
     (job_dir / "provenance").mkdir(exist_ok=True)
     apply_job_ownership(job_dir / "provenance")
 
-    pipeline_dest = install_job_pipeline_config(job_dir)
+    pipeline_dest = install_job_pipeline_config(job_dir, config=pipeline_config)
     if pipeline_dest is not None:
         apply_job_ownership(pipeline_dest)
 

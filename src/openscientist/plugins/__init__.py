@@ -24,6 +24,11 @@ from openscientist.plugins.contracts import (
     validate_relative_path,
 )
 from openscientist.plugins.events import EventRecord, EventSink, read_events
+from openscientist.plugins.profiles import (
+    BUILTIN_PROFILES,
+    dump_pipeline_toml,
+    resolve_api_pipeline_config,
+)
 from openscientist.plugins.registry import (
     PIPELINE_CONFIG_ENV,
     PIPELINE_CONFIG_FILENAME,
@@ -56,6 +61,7 @@ __all__ = [
     "ArtifactKind",
     "ArtifactRef",
     "BUILTIN_PLUGINS",
+    "BUILTIN_PROFILES",
     "BoundPlugin",
     "EVENTS_FILENAME",
     "EventRecord",
@@ -91,9 +97,11 @@ __all__ = [
     "build_revision_prompt",
     "collect_review_artifacts",
     "collect_target_hypotheses",
+    "dump_pipeline_toml",
     "install_job_pipeline_config",
     "load_pipeline_config",
     "read_events",
+    "resolve_api_pipeline_config",
     "validate_plugin_name",
     "validate_relative_path",
 ]
