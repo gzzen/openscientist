@@ -235,3 +235,27 @@ class PluginRunner:
         for binding in bindings:
             results.append(await self._run_binding(binding, hook, ctx))
         return results
+
+    def emit_safe(
+        self,
+        event: str,
+        *,
+        revision_round: int | None = None,
+        data: dict[str, Any] | None = None,
+    ) -> None:
+        """Emit an event without allowing I/O errors to mask caller error handling."""
+        try:
+            self._event_sink.emit(event, revision_round=revision_round, data=data)
+        except Exception as exc:
+            logger.warning("Failed to record %s event: %s", event, exc)
+
+    def archive_report_if_present(self, version: int) -> None:
+        """Archive ``final_report.md`` as ``report_v{version}.md`` when present on disk."""
+        if not self._layout.report_path.is_file():
+            return
+        ref = self._layout.archive_report(version)
+        self._event_sink.emit(
+            "report_archived",
+            revision_round=version,
+            data={"version": version, "artifact": ref.model_dump(mode="json")},
+        )

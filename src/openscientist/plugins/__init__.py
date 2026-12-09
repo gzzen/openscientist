@@ -27,6 +27,11 @@ from openscientist.plugins.registry import (
     PluginRegistry,
     load_pipeline_config,
 )
+from openscientist.plugins.revision import (
+    build_revision_prompt,
+    collect_review_artifacts,
+    collect_target_hypotheses,
+)
 from openscientist.plugins.runner import PluginRunner
 from openscientist.plugins.workspace import (
     EVENTS_FILENAME,
@@ -70,6 +75,9 @@ __all__ = [
     "WorkspaceLayout",
     "archive_report",
     "build_job_context",
+    "build_revision_prompt",
+    "collect_review_artifacts",
+    "collect_target_hypotheses",
     "load_pipeline_config",
     "read_events",
     "validate_plugin_name",
