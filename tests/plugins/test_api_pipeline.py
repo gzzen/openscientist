@@ -21,7 +21,8 @@ from openscientist.api.endpoints import job_pipeline, jobs
 from openscientist.api.router import api_router
 from openscientist.database.models import Job, User
 from openscientist.database.rls import set_current_user, use_app_role
-from openscientist.database.session import get_session
+from openscientist.database.session import get_session, thread_safe_user_session
+from openscientist.knowledge_state import KnowledgeState
 from openscientist.plugins import (
     ArtifactRef,
     EventSink,
@@ -561,6 +562,123 @@ async def test_fetch_job_status_uses_app_role_and_enforces_rls(
     try:
         assert await job_pipeline._fetch_job_status(job.id, owner.id) == "running"
         assert await job_pipeline._fetch_job_status(job.id, stranger.id) is None
+    finally:
+        async with test_engine.begin() as conn:
+            await conn.execute(text("DELETE FROM jobs WHERE id = :id"), {"id": job.id})
+            await conn.execute(
+                text("DELETE FROM users WHERE id = ANY(:ids)"),
+                {"ids": [owner.id, stranger.id]},
+            )
+
+
+@pytest.mark.asyncio
+async def test_sse_emits_ephemeral_knowledge_updated_on_snapshot_diff(
+    test_engine: AsyncEngine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SSE emits ephemeral knowledge_updated frames (without id) when KnowledgeState/plots change."""
+    async with AsyncSession(test_engine, expire_on_commit=False) as session:
+        owner = User(
+            email=f"sse-ks-owner-{uuid.uuid4().hex[:10]}@example.com",
+            name="SSE KS Owner",
+            is_approved=True,
+        )
+        stranger = User(
+            email=f"sse-ks-stranger-{uuid.uuid4().hex[:10]}@example.com",
+            name="SSE KS Stranger",
+            is_approved=True,
+        )
+        session.add_all([owner, stranger])
+        await session.flush()
+        job = Job(
+            owner_id=owner.id,
+            research_question="Live knowledge update SSE test",
+            status="running",
+            max_iterations=2,
+            current_iteration=1,
+        )
+        session.add(job)
+        await session.commit()
+
+    job_dir = tmp_path / str(job.id)
+    (job_dir / "provenance").mkdir(parents=True, exist_ok=True)
+    sink = EventSink(job_dir, job_id=str(job.id))
+    sink.emit("job_started")
+
+    monkeypatch.setattr(job_pipeline, "_get_jobs_dir", lambda: tmp_path)
+    monkeypatch.setattr(job_pipeline, "SSE_POLL_INTERVAL_SECONDS", 0.02)
+    monkeypatch.setattr(job_pipeline, "SSE_DB_STATUS_CHECK_SECONDS", 0.05)
+
+    # RLS check on _fetch_live_snapshot directly
+    try:
+        owner_snap = await job_pipeline._fetch_live_snapshot(job.id, owner.id, job_dir)
+        assert owner_snap is not None
+        assert owner_snap.status == "running"
+        assert await job_pipeline._fetch_live_snapshot(job.id, stranger.id, job_dir) is None
+
+        app = FastAPI()
+
+        async def override_get_session():
+            async with thread_safe_user_session(owner.id) as user_session:
+                yield user_session
+
+        async def override_get_user() -> User:
+            return owner
+
+        app.dependency_overrides[get_session] = override_get_session
+        app.dependency_overrides[get_current_user_from_api_key] = override_get_user
+        app.include_router(api_router)
+
+        async def mutator() -> None:
+            await asyncio.sleep(0.08)
+            async with AsyncSession(test_engine, expire_on_commit=False) as writer_session:
+                ks = await KnowledgeState.load_from_database(str(job.id), writer_session)
+                ks.add_hypothesis("H1 live hypothesis")
+                ks.add_finding("F1 live finding", "p < 0.01")
+                ks.log_analysis(action="execute_code", description="Live run", output="42")
+                ks.set_agent_status("Running live analysis")
+                await ks.save_to_database(str(job.id), writer_session)
+            (job_dir / "provenance" / "live_plot.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+
+            await asyncio.sleep(0.12)
+            async with test_engine.begin() as conn:
+                await conn.execute(
+                    text("UPDATE jobs SET status = 'completed' WHERE id = :id"),
+                    {"id": job.id},
+                )
+            sink.emit("job_completed", data={"status": "completed"})
+
+        task = asyncio.create_task(mutator())
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.get(f"/api/v1/jobs/{job.id}/events")
+        await task
+
+        assert resp.status_code == 200, resp.text
+        frames = _parse_sse_frames(resp.text)
+
+        # Durable events keep monotonic integer IDs
+        durable = [f for f in frames if f.get("event") != "knowledge_updated"]
+        assert [(f["id"], f["event"]) for f in durable] == [
+            ("1", "job_started"),
+            ("2", "job_completed"),
+        ]
+
+        # Ephemeral knowledge_updated frames omit 'id' and report changed sections + counts
+        ks_frames = [f for f in frames if f.get("event") == "knowledge_updated"]
+        assert len(ks_frames) >= 1
+        assert all("id" not in f for f in ks_frames)
+        last_ks_payload = json.loads(ks_frames[-1]["data"])
+        all_changed = {
+            section for f in ks_frames for section in json.loads(f["data"]).get("changed", [])
+        }
+        assert {"hypotheses", "findings", "actions", "visualizations", "agent_status"}.issubset(
+            all_changed
+        )
+        assert last_ks_payload["counts"]["hypotheses"] == 1
+        assert last_ks_payload["counts"]["findings"] == 1
+        assert last_ks_payload["counts"]["actions"] == 1
+        assert last_ks_payload["counts"]["visualizations"] == 1
     finally:
         async with test_engine.begin() as conn:
             await conn.execute(text("DELETE FROM jobs WHERE id = :id"), {"id": job.id})
