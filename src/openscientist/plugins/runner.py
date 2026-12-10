@@ -99,16 +99,32 @@ class PluginRunner:
         hook: HookName,
         ctx: JobContext,
     ) -> StageResult:
-        stage_dir = self._layout.stage_round_dir(binding.name, ctx.revision_round)
+        raw_iteration = ctx.metadata.get("iteration") if hook == "after_iteration" else None
+        iteration = (
+            raw_iteration
+            if isinstance(raw_iteration, int)
+            and not isinstance(raw_iteration, bool)
+            and raw_iteration >= 1
+            else None
+        )
+        stage_dir = self._layout.stage_dir_for(
+            binding.name,
+            hook=hook,
+            revision_round=ctx.revision_round,
+            iteration=iteration,
+        )
         stage_dir.mkdir(parents=True, exist_ok=True)
         plugin_ctx = ctx.model_copy(update={"stage_dir": stage_dir})
 
+        started_data: dict[str, Any] = {"stage_dir": self._layout.relpath(stage_dir)}
+        if iteration is not None:
+            started_data["iteration"] = iteration
         self._event_sink.emit(
             "stage_started",
             hook=hook,
             plugin=binding.name,
             revision_round=ctx.revision_round,
-            data={"stage_dir": self._layout.relpath(stage_dir)},
+            data=started_data,
         )
 
         started_at = time.monotonic()
@@ -130,23 +146,27 @@ class PluginRunner:
                     "plugin_name": binding.name,
                     "hook": hook,
                     "revision_round": ctx.revision_round,
+                    "iteration": iteration,
                     "duration_ms": duration_ms,
                 }
             )
             result_path = self._layout.write_stage_result(result)
+            completed_data: dict[str, Any] = {
+                "status": result.status,
+                "duration_ms": duration_ms,
+                "summary": result.summary,
+                "target_hypotheses": list(result.target_hypotheses),
+                "artifacts": [a.model_dump(mode="json") for a in result.artifacts],
+                "result_path": self._layout.relpath(result_path),
+            }
+            if iteration is not None:
+                completed_data["iteration"] = iteration
             self._event_sink.emit(
                 "stage_completed",
                 hook=hook,
                 plugin=binding.name,
                 revision_round=ctx.revision_round,
-                data={
-                    "status": result.status,
-                    "duration_ms": duration_ms,
-                    "summary": result.summary,
-                    "target_hypotheses": list(result.target_hypotheses),
-                    "artifacts": [a.model_dump(mode="json") for a in result.artifacts],
-                    "result_path": self._layout.relpath(result_path),
-                },
+                data=completed_data,
             )
             return result
 
@@ -157,23 +177,27 @@ class PluginRunner:
                 plugin_name=binding.name,
                 hook=hook,
                 revision_round=ctx.revision_round,
+                iteration=iteration,
                 status="timed_out",
                 duration_ms=duration_ms,
                 error=error_msg,
             )
             result_path = self._layout.write_stage_result(result)
+            timeout_data: dict[str, Any] = {
+                "duration_ms": duration_ms,
+                "timeout_seconds": binding.timeout_seconds,
+                "error": error_msg,
+                "on_error": binding.on_error,
+                "result_path": self._layout.relpath(result_path),
+            }
+            if iteration is not None:
+                timeout_data["iteration"] = iteration
             self._event_sink.emit(
                 "stage_timed_out",
                 hook=hook,
                 plugin=binding.name,
                 revision_round=ctx.revision_round,
-                data={
-                    "duration_ms": duration_ms,
-                    "timeout_seconds": binding.timeout_seconds,
-                    "error": error_msg,
-                    "on_error": binding.on_error,
-                    "result_path": self._layout.relpath(result_path),
-                },
+                data=timeout_data,
             )
             if binding.on_error == "abort":
                 raise PluginTimeoutError(
@@ -192,22 +216,26 @@ class PluginRunner:
                 plugin_name=binding.name,
                 hook=hook,
                 revision_round=ctx.revision_round,
+                iteration=iteration,
                 status="error",
                 duration_ms=duration_ms,
                 error=error_msg,
             )
             result_path = self._layout.write_stage_result(result)
+            failed_data: dict[str, Any] = {
+                "duration_ms": duration_ms,
+                "error": error_msg,
+                "on_error": binding.on_error,
+                "result_path": self._layout.relpath(result_path),
+            }
+            if iteration is not None:
+                failed_data["iteration"] = iteration
             self._event_sink.emit(
                 "stage_failed",
                 hook=hook,
                 plugin=binding.name,
                 revision_round=ctx.revision_round,
-                data={
-                    "duration_ms": duration_ms,
-                    "error": error_msg,
-                    "on_error": binding.on_error,
-                    "result_path": self._layout.relpath(result_path),
-                },
+                data=failed_data,
             )
             if binding.on_error == "abort":
                 raise PluginExecutionError(

@@ -314,3 +314,65 @@ async def test_multi_round_revision_loop_simulation(tmp_path: Path) -> None:
         "stage_started",
         "stage_completed",
     ]
+
+
+@pytest.mark.asyncio
+async def test_after_iteration_routes_to_iter_dirs_and_stamps_iteration_events(
+    tmp_path: Path,
+) -> None:
+    seen_dirs: list[Path] = []
+
+    class _IterSummaryStub:
+        name = "iteration_summary"
+        hooks: tuple[HookName, ...] = ("after_iteration",)
+
+        async def run(self, hook: HookName, ctx: JobContext) -> StageResult:
+            assert ctx.stage_dir is not None
+            seen_dirs.append(ctx.stage_dir)
+            iter_num = int(ctx.metadata["iteration"])
+            summary_file = ctx.stage_dir / "summary.md"
+            summary_file.write_text(f"# Iteration {iter_num}\n", encoding="utf-8")
+            return StageResult(
+                status="pass",
+                summary=f"Summary {iter_num}",
+                artifacts=[
+                    ArtifactRef(
+                        path=f"stages/iteration_summary/iter_{iter_num}/summary.md",
+                        kind="iteration_summary",
+                        label=f"Iteration {iter_num} Summary",
+                    )
+                ],
+            )
+
+    registry = PluginRegistry()
+    registry.register(_IterSummaryStub())
+    sink = EventSink(tmp_path, job_id="job-iter-stages")
+    runner = PluginRunner(registry=registry, event_sink=sink)
+
+    for iter_num in (1, 2):
+        ctx = build_job_context(
+            "job-iter-stages",
+            tmp_path,
+            revision_round=0,
+            metadata={"iteration": iter_num, "max_iterations": 5},
+        )
+        results = await runner.run_hook("after_iteration", ctx)
+        assert len(results) == 1
+        assert results[0].iteration == iter_num
+
+    assert seen_dirs == [
+        tmp_path / "stages" / "iteration_summary" / "iter_1",
+        tmp_path / "stages" / "iteration_summary" / "iter_2",
+    ]
+    persisted = runner.layout.load_stage_results()
+    assert [(r.plugin_name, r.iteration, r.summary) for r in persisted] == [
+        ("iteration_summary", 1, "Summary 1"),
+        ("iteration_summary", 2, "Summary 2"),
+    ]
+    events = sink.read_events()
+    assert [(e.event, e.data.get("iteration")) for e in events] == [
+        ("stage_started", 1),
+        ("stage_completed", 1),
+        ("stage_started", 2),
+        ("stage_completed", 2),
+    ]

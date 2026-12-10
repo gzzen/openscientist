@@ -686,3 +686,88 @@ async def test_sse_emits_ephemeral_knowledge_updated_on_snapshot_diff(
                 text("DELETE FROM users WHERE id = ANY(:ids)"),
                 {"ids": [owner.id, stranger.id]},
             )
+
+
+def test_feedback_timeout_settings_round_trip_and_api_cap() -> None:
+    cfg = resolve_api_pipeline_config(
+        overrides={
+            "pipeline": {
+                "feedback_timeout_seconds": 1800,
+                "on_feedback_timeout": "finish",
+            }
+        }
+    )
+    assert cfg is not None
+    assert cfg.pipeline.feedback_timeout_seconds == 1800
+    assert cfg.pipeline.on_feedback_timeout == "finish"
+
+    toml_text = dump_pipeline_toml(cfg)
+    assert "feedback_timeout_seconds = 1800" in toml_text
+    assert 'on_feedback_timeout = "finish"' in toml_text
+
+    with pytest.raises(PluginConfigError, match="feedback_timeout_seconds"):
+        resolve_api_pipeline_config(overrides={"pipeline": {"feedback_timeout_seconds": 999_999}})
+
+
+@pytest.mark.asyncio
+async def test_stages_endpoint_loads_iter_and_round_manifests(
+    db_session: AsyncSession,
+    api_users: tuple[User, User],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, _ = api_users
+    job = Job(
+        owner_id=owner.id,
+        research_question="Iter + round stages",
+        status="completed",
+        max_iterations=2,
+        current_iteration=2,
+    )
+    db_session.add(job)
+    await db_session.commit()
+    await db_session.refresh(job)
+
+    job_dir = tmp_path / str(job.id)
+    layout = WorkspaceLayout(job_dir)
+    layout.write_stage_result(
+        StageResult(
+            plugin_name="iteration_summary",
+            hook="after_iteration",
+            revision_round=0,
+            iteration=1,
+            status="pass",
+            summary="Iter 1 summary",
+        )
+    )
+    layout.write_stage_result(
+        StageResult(
+            plugin_name="iteration_summary",
+            hook="after_iteration",
+            revision_round=0,
+            iteration=2,
+            status="pass",
+            summary="Iter 2 summary",
+        )
+    )
+    layout.write_stage_result(
+        StageResult(
+            plugin_name="review_agent",
+            hook="after_report",
+            revision_round=0,
+            status="pass",
+            summary="Approved",
+        )
+    )
+
+    monkeypatch.setattr(job_pipeline, "_get_jobs_dir", lambda: tmp_path)
+    app = _build_app(db_session, owner)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.get(f"/api/v1/jobs/{job.id}/stages")
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert [(s["plugin_name"], s["iteration"], s["summary"]) for s in body["stages"]] == [
+            ("review_agent", None, "Approved"),
+            ("iteration_summary", 1, "Iter 1 summary"),
+            ("iteration_summary", 2, "Iter 2 summary"),
+        ]

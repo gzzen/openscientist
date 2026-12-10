@@ -12,6 +12,7 @@ from openscientist.job_container.identity import JOB_FILE_MODE
 from openscientist.plugins.contracts import (
     LIVE_REPORT_FILENAME,
     ArtifactRef,
+    HookName,
     JobContext,
     StageResult,
     validate_relative_path,
@@ -24,6 +25,7 @@ STAGE_RESULT_FILENAME = "result.json"
 
 _PLUGIN_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _ROUND_DIR_RE = re.compile(r"^round_([0-9]+)$")
+_ITER_DIR_RE = re.compile(r"^iter_([1-9][0-9]*)$")
 
 
 def validate_plugin_name(name: str) -> str:
@@ -39,6 +41,12 @@ def validate_plugin_name(name: str) -> str:
 def _validate_non_negative(value: int, field_name: str) -> int:
     if value < 0:
         raise ValueError(f"{field_name} must be >= 0, got {value}")
+    return value
+
+
+def _validate_positive(value: int, field_name: str) -> int:
+    if value < 1:
+        raise ValueError(f"{field_name} must be >= 1, got {value}")
     return value
 
 
@@ -97,8 +105,41 @@ class WorkspaceLayout:
         _validate_non_negative(revision_round, "revision_round")
         return self.stages_dir / plugin_name / f"round_{revision_round}"
 
-    def stage_result_path(self, plugin_name: str, revision_round: int) -> Path:
-        return self.stage_round_dir(plugin_name, revision_round) / STAGE_RESULT_FILENAME
+    def stage_iteration_dir(self, plugin_name: str, iteration: int) -> Path:
+        validate_plugin_name(plugin_name)
+        _validate_positive(iteration, "iteration")
+        return self.stages_dir / plugin_name / f"iter_{iteration}"
+
+    def stage_dir_for(
+        self,
+        plugin_name: str,
+        *,
+        hook: HookName | None = None,
+        revision_round: int = 0,
+        iteration: int | None = None,
+    ) -> Path:
+        """Return the canonical stage directory for either an iteration- or round-scoped run."""
+        if iteration is not None and hook in (None, "after_iteration"):
+            return self.stage_iteration_dir(plugin_name, iteration)
+        return self.stage_round_dir(plugin_name, revision_round)
+
+    def stage_result_path(
+        self,
+        plugin_name: str,
+        revision_round: int = 0,
+        *,
+        hook: HookName | None = None,
+        iteration: int | None = None,
+    ) -> Path:
+        return (
+            self.stage_dir_for(
+                plugin_name,
+                hook=hook,
+                revision_round=revision_round,
+                iteration=iteration,
+            )
+            / STAGE_RESULT_FILENAME
+        )
 
     def relpath(self, path: Path) -> str:
         """Return a validated workspace-relative POSIX path, refusing escapes."""
@@ -125,14 +166,19 @@ class WorkspaceLayout:
         )
 
     def write_stage_result(self, result: StageResult) -> Path:
-        """Persist ``result`` atomically as ``stages/<plugin>/round_<k>/result.json``."""
-        dest = self.stage_result_path(result.plugin_name, result.revision_round)
+        """Persist ``result`` atomically as ``stages/<plugin>/(round_<k>|iter_<n>)/result.json``."""
+        dest = self.stage_result_path(
+            result.plugin_name,
+            result.revision_round,
+            hook=result.hook,
+            iteration=result.iteration,
+        )
         payload = (result.model_dump_json(indent=2) + "\n").encode("utf-8")
         _atomic_write_bytes(dest, payload)
         return dest
 
     def load_stage_results(self) -> list[StageResult]:
-        """Load all persisted ``result.json`` stage manifests sorted by round and plugin."""
+        """Load all persisted ``result.json`` stage manifests sorted by round, iteration, and plugin."""
         if self.stages_dir.is_symlink() or not self.stages_dir.is_dir():
             return []
 
@@ -144,19 +190,22 @@ class WorkspaceLayout:
                 or not plugin_entry.is_dir()
             ):
                 continue
-            for round_entry in sorted(plugin_entry.iterdir(), key=lambda p: p.name):
+            for entry in sorted(plugin_entry.iterdir(), key=lambda p: p.name):
                 if (
-                    round_entry.is_symlink()
-                    or not round_entry.is_dir()
-                    or _ROUND_DIR_RE.fullmatch(round_entry.name) is None
+                    entry.is_symlink()
+                    or not entry.is_dir()
+                    or (
+                        _ROUND_DIR_RE.fullmatch(entry.name) is None
+                        and _ITER_DIR_RE.fullmatch(entry.name) is None
+                    )
                 ):
                     continue
-                result_file = round_entry / STAGE_RESULT_FILENAME
+                result_file = entry / STAGE_RESULT_FILENAME
                 if result_file.is_symlink() or not result_file.is_file():
                     continue
                 results.append(StageResult.model_validate_json(result_file.read_text("utf-8")))
 
-        results.sort(key=lambda item: (item.revision_round, item.plugin_name))
+        results.sort(key=lambda item: (item.revision_round, item.iteration or 0, item.plugin_name))
         return results
 
 

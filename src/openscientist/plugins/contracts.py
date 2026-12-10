@@ -25,6 +25,7 @@ ArtifactKind = Literal[
     "structured_json",
     "plot",
     "approval_gate",
+    "iteration_summary",
 ]
 
 OnErrorPolicy = Literal["warn", "abort"]
@@ -88,6 +89,7 @@ class StageResult(BaseModel):
     plugin_name: str = ""
     hook: HookName | None = None
     revision_round: int = Field(default=0, ge=0)
+    iteration: int | None = Field(default=None, ge=1)
     status: StageStatus
     summary: str = ""
     target_hypotheses: list[str] = Field(default_factory=list)
