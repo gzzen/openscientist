@@ -10,7 +10,11 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from openscientist.plugins.builtin import BUILTIN_PLUGINS, ReviewAgentConfig
+from openscientist.plugins.builtin import (
+    BUILTIN_PLUGINS,
+    IterationSummaryConfig,
+    ReviewAgentConfig,
+)
 from openscientist.plugins.contracts import PluginConfigError
 from openscientist.plugins.registry import (
     PipelineConfig,
@@ -20,6 +24,7 @@ from openscientist.plugins.registry import (
 
 API_MAX_REVISION_ROUNDS = 5
 API_MAX_REVISION_ITERATIONS = 5
+API_MAX_FEEDBACK_TIMEOUT_SECONDS = 7200
 
 _FORBIDDEN_REVIEW_API_KEYS: frozenset[str] = frozenset({"base_url", "api_key_env"})
 _BARE_TOML_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -69,10 +74,64 @@ def _strict_review_profile() -> PipelineConfig:
     )
 
 
+def _interactive_profile() -> PipelineConfig:
+    return PipelineConfig(
+        pipeline=PipelineSettings(
+            max_revision_rounds=0,
+            max_revision_iterations=1,
+            default_timeout_seconds=300.0,
+            feedback_timeout_seconds=900,
+            on_feedback_timeout="continue",
+        ),
+        plugins=[
+            PluginEntryConfig(
+                name="iteration_summary",
+                enabled=True,
+                hooks=["after_iteration"],
+                on_error="warn",
+                timeout_seconds=120.0,
+                config={"mode": "llm"},
+            )
+        ],
+    )
+
+
+def _interactive_review_profile() -> PipelineConfig:
+    return PipelineConfig(
+        pipeline=PipelineSettings(
+            max_revision_rounds=2,
+            max_revision_iterations=3,
+            default_timeout_seconds=300.0,
+            feedback_timeout_seconds=900,
+            on_feedback_timeout="continue",
+        ),
+        plugins=[
+            PluginEntryConfig(
+                name="iteration_summary",
+                enabled=True,
+                hooks=["after_iteration"],
+                on_error="warn",
+                timeout_seconds=120.0,
+                config={"mode": "llm"},
+            ),
+            PluginEntryConfig(
+                name="review_agent",
+                enabled=True,
+                hooks=["after_report"],
+                on_error="warn",
+                timeout_seconds=180.0,
+                config={"rubric": "strict"},
+            ),
+        ],
+    )
+
+
 BUILTIN_PROFILES: dict[str, Callable[[], PipelineConfig]] = {
     "stock": _stock_profile,
     "review": _review_profile,
     "strict_review": _strict_review_profile,
+    "interactive": _interactive_profile,
+    "interactive_review": _interactive_review_profile,
 }
 
 
@@ -85,6 +144,10 @@ def _validate_api_config(config: PipelineConfig) -> PipelineConfig:
     if config.pipeline.max_revision_iterations > API_MAX_REVISION_ITERATIONS:
         raise PluginConfigError(
             f"max_revision_iterations may not exceed {API_MAX_REVISION_ITERATIONS} via the API"
+        )
+    if config.pipeline.feedback_timeout_seconds > API_MAX_FEEDBACK_TIMEOUT_SECONDS:
+        raise PluginConfigError(
+            f"feedback_timeout_seconds may not exceed {API_MAX_FEEDBACK_TIMEOUT_SECONDS} via the API"
         )
 
     for entry in config.plugins:
@@ -107,6 +170,16 @@ def _validate_api_config(config: PipelineConfig) -> PipelineConfig:
                 ReviewAgentConfig.model_validate(entry.config)
             except ValidationError as exc:
                 raise PluginConfigError(f"invalid review_agent config: {exc}") from exc
+        elif entry.name == "iteration_summary":
+            forbidden = sorted(_FORBIDDEN_REVIEW_API_KEYS.intersection(entry.config))
+            if forbidden:
+                raise PluginConfigError(
+                    f"iteration_summary config key(s) {forbidden} cannot be set via the API"
+                )
+            try:
+                IterationSummaryConfig.model_validate(entry.config)
+            except ValidationError as exc:
+                raise PluginConfigError(f"invalid iteration_summary config: {exc}") from exc
 
     return config
 
@@ -214,6 +287,8 @@ def dump_pipeline_toml(config: PipelineConfig) -> str:
         f"max_revision_rounds = {_toml_value(config.pipeline.max_revision_rounds)}",
         f"max_revision_iterations = {_toml_value(config.pipeline.max_revision_iterations)}",
         f"default_timeout_seconds = {_toml_value(config.pipeline.default_timeout_seconds)}",
+        f"feedback_timeout_seconds = {_toml_value(config.pipeline.feedback_timeout_seconds)}",
+        f"on_feedback_timeout = {_toml_value(config.pipeline.on_feedback_timeout)}",
     ]
 
     for entry in config.plugins:

@@ -2,6 +2,9 @@
 
 from openscientist.plugins.builtin import (
     BUILTIN_PLUGINS,
+    IterationBriefing,
+    IterationSummaryConfig,
+    IterationSummaryPlugin,
     ReviewAgentConfig,
     ReviewAgentPlugin,
     ReviewDocument,
@@ -67,6 +70,9 @@ __all__ = [
     "EventRecord",
     "EventSink",
     "HookName",
+    "IterationBriefing",
+    "IterationSummaryConfig",
+    "IterationSummaryPlugin",
     "JobContext",
     "LIVE_REPORT_FILENAME",
     "OnErrorPolicy",

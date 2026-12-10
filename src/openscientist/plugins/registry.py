@@ -9,7 +9,7 @@ import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -36,6 +36,9 @@ _VALID_HOOK_NAMES: frozenset[str] = frozenset(
 )
 
 
+FeedbackTimeoutPolicy = Literal["continue", "finish", "cancel"]
+
+
 class PipelineSettings(BaseModel):
     """Pipeline-wide guardrails loaded from the ``[pipeline]`` section of ``pipeline.toml``."""
 
@@ -44,6 +47,8 @@ class PipelineSettings(BaseModel):
     max_revision_rounds: int = Field(default=2, ge=0)
     max_revision_iterations: int = Field(default=3, ge=1)
     default_timeout_seconds: float = Field(default=300.0, gt=0)
+    feedback_timeout_seconds: int = Field(default=900, ge=10)
+    on_feedback_timeout: FeedbackTimeoutPolicy = "continue"
 
 
 class PluginEntryConfig(BaseModel):

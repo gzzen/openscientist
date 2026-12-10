@@ -58,6 +58,7 @@ _TERMINAL_JOB_STATUSES: frozenset[str] = frozenset(
 _TERMINAL_EVENTS: frozenset[str] = frozenset({"job_completed", "job_failed", "job_cancelled"})
 _REPORT_VERSION_RE = re.compile(r"^report_v([0-9]+)\.md$")
 _ROUND_DIR_RE = re.compile(r"^round_([0-9]+)$")
+_ITER_DIR_RE = re.compile(r"^iter_([1-9][0-9]*)$")
 
 # Module-level intervals (tunable in tests without changing endpoint signatures).
 SSE_POLL_INTERVAL_SECONDS = 0.5
@@ -371,10 +372,13 @@ def _collect_stage_results(job_dir: Path) -> list[StageResult]:
         if plugin_name == REPORTS_DIRNAME:
             continue
         plugin_rel = f"{STAGES_DIRNAME}/{plugin_name}"
-        for round_name in list_job_subdirs(job_dir, plugin_rel):
-            if _ROUND_DIR_RE.fullmatch(round_name) is None:
+        for entry_name in list_job_subdirs(job_dir, plugin_rel):
+            if (
+                _ROUND_DIR_RE.fullmatch(entry_name) is None
+                and _ITER_DIR_RE.fullmatch(entry_name) is None
+            ):
                 continue
-            result_rel = f"{plugin_rel}/{round_name}/{STAGE_RESULT_FILENAME}"
+            result_rel = f"{plugin_rel}/{entry_name}/{STAGE_RESULT_FILENAME}"
             raw = read_job_file_text(job_dir, result_rel, max_size=MAX_ARTIFACT_FILE_SIZE_BYTES)
             if raw is None:
                 continue
@@ -384,7 +388,7 @@ def _collect_stage_results(job_dir: Path) -> list[StageResult]:
                 logger.warning(
                     "Skipping invalid stage manifest %s/%s: %s", job_dir.name, result_rel, exc
                 )
-    stages.sort(key=lambda item: (item.revision_round, item.plugin_name))
+    stages.sort(key=lambda item: (item.revision_round, item.iteration or 0, item.plugin_name))
     return stages
 
 

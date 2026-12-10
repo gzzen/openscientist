@@ -214,3 +214,51 @@ def test_build_job_context(tmp_path: Path) -> None:
     assert ctx.report_path == tmp_path / "final_report.md"
     assert ctx.research_question == "What drives phenotype P?"
     assert ctx.metadata == {"profile": "strict"}
+
+
+def test_iteration_scoped_stage_dirs_preserve_all_iterations(tmp_path: Path) -> None:
+    layout = WorkspaceLayout(tmp_path)
+    with pytest.raises(ValueError, match="iteration must be >= 1"):
+        layout.stage_iteration_dir("iteration_summary", 0)
+
+    i1 = StageResult(
+        plugin_name="iteration_summary",
+        hook="after_iteration",
+        revision_round=0,
+        iteration=1,
+        status="pass",
+        summary="Iter 1 recap",
+        artifacts=[
+            ArtifactRef(
+                path="stages/iteration_summary/iter_1/summary.md",
+                kind="iteration_summary",
+                label="Iteration 1 Summary",
+            )
+        ],
+    )
+    i2 = StageResult(
+        plugin_name="iteration_summary",
+        hook="after_iteration",
+        revision_round=0,
+        iteration=2,
+        status="pass",
+        summary="Iter 2 recap",
+    )
+    r0 = StageResult(
+        plugin_name="review_agent",
+        hook="after_report",
+        revision_round=0,
+        status="pass",
+        summary="Report approved",
+    )
+
+    p1 = layout.write_stage_result(i1)
+    p2 = layout.write_stage_result(i2)
+    pr = layout.write_stage_result(r0)
+
+    assert p1 == tmp_path / "stages" / "iteration_summary" / "iter_1" / "result.json"
+    assert p2 == tmp_path / "stages" / "iteration_summary" / "iter_2" / "result.json"
+    assert pr == tmp_path / "stages" / "review_agent" / "round_0" / "result.json"
+
+    loaded = layout.load_stage_results()
+    assert loaded == [r0, i1, i2]
