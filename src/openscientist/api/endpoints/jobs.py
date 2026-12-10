@@ -1,6 +1,7 @@
 """Job management endpoints."""
 
 import asyncio
+import json
 import logging
 import tempfile
 from datetime import datetime
@@ -36,6 +37,7 @@ from openscientist.database.session import get_session
 from openscientist.file_loader import FileTooBigError, validate_uploaded_file
 from openscientist.job.types import JobStatus
 from openscientist.job_manager import JobManager
+from openscientist.plugins import PluginConfigError, resolve_api_pipeline_config
 from openscientist.report.download import report_download_response
 from openscientist.share_service import set_job_public, viewer_has_direct_access
 from openscientist.upload_limits import MAX_UPLOAD_FILES_PER_REQUEST
@@ -101,6 +103,15 @@ class JobCreate(BaseModel):
         max_length=50,
         description="Crystal space group",
         examples=["P212121"],
+    )
+    pipeline_profile: str | None = Field(
+        None,
+        description="Optional named lifecycle pipeline profile: 'stock', 'review', or 'strict_review'",
+        examples=["review"],
+    )
+    pipeline_config: dict[str, Any] | None = Field(
+        None,
+        description="Optional validated pipeline settings and built-in plugin overrides",
     )
 
 
@@ -323,6 +334,25 @@ def _extract_job_payload_from_form(form: FormData) -> dict[str, Any]:
     if isinstance(description, str) and not description.strip():
         payload["description"] = None
 
+    raw_pipeline_config = payload.get("pipeline_config")
+    if isinstance(raw_pipeline_config, str):
+        if not raw_pipeline_config.strip():
+            payload["pipeline_config"] = None
+        else:
+            try:
+                payload["pipeline_config"] = json.loads(raw_pipeline_config)
+            except json.JSONDecodeError as exc:
+                raise RequestValidationError(
+                    [
+                        {
+                            "type": "value_error.jsondecode",
+                            "loc": ("body", "pipeline_config"),
+                            "msg": "Invalid JSON in pipeline_config form field",
+                            "input": raw_pipeline_config,
+                        }
+                    ]
+                ) from exc
+
     return payload
 
 
@@ -473,6 +503,17 @@ async def create_job(
             detail=f"Too many files. Maximum number of files is {MAX_UPLOAD_FILES_PER_REQUEST}.",
         )
 
+    try:
+        resolved_pipeline = resolve_api_pipeline_config(
+            profile=job_data.pipeline_profile,
+            overrides=job_data.pipeline_config,
+        )
+    except PluginConfigError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
     job_uuid = uuid4()
     job_manager = _get_job_manager()
     try:
@@ -481,24 +522,27 @@ async def create_job(
             data_files = await _persist_uploaded_files(
                 upload_files, Path(upload_tmp), admin.max_file_size_mb * 1024 * 1024
             )
-            await job_manager.create_job(
-                job_id=str(job_uuid),
-                research_question=job_data.research_question,
-                data_files=data_files,
-                max_iterations=(
+            create_kwargs: dict[str, Any] = {
+                "job_id": str(job_uuid),
+                "research_question": job_data.research_question,
+                "data_files": data_files,
+                "max_iterations": (
                     min(5, admin.max_iterations)
                     if job_data.max_iterations is None
                     else job_data.max_iterations
                 ),
-                use_hypotheses=job_data.use_hypotheses,
-                auto_start=True,
-                investigation_mode=job_data.investigation_mode,
-                owner_id=str(user.id),
-                short_title=job_data.short_title,
-                description=job_data.description,
-                pdb_code=job_data.pdb_code,
-                space_group=job_data.space_group,
-            )
+                "use_hypotheses": job_data.use_hypotheses,
+                "auto_start": True,
+                "investigation_mode": job_data.investigation_mode,
+                "owner_id": str(user.id),
+                "short_title": job_data.short_title,
+                "description": job_data.description,
+                "pdb_code": job_data.pdb_code,
+                "space_group": job_data.space_group,
+            }
+            if resolved_pipeline is not None:
+                create_kwargs["pipeline_config"] = resolved_pipeline
+            await job_manager.create_job(**create_kwargs)
         logger.info("Created job %s for user %s", job_uuid, user.email)
     except FileTooBigError as e:
         logger.info("Rejected oversized file upload for user %s: %s", user.email, e)

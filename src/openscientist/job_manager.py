@@ -62,6 +62,7 @@ from openscientist.ntfy import (
     notify_job_status_change,
 )
 from openscientist.orchestrator import create_job
+from openscientist.plugins import PipelineConfig
 from openscientist.providers import get_provider
 from openscientist.settings import ProviderSettings, get_settings
 from openscientist.version import get_version_string
@@ -259,6 +260,7 @@ class JobManager:
         max_iterations: int,
         owner_id: str | None,
         owner_uuid: UUID | None,
+        pipeline_config: PipelineConfig | None = None,
     ) -> None:
         try:
             create_job(
@@ -268,6 +270,7 @@ class JobManager:
                 max_iterations=max_iterations,
                 jobs_dir=self.jobs_dir,
                 owner_id=owner_id,
+                pipeline_config=pipeline_config,
             )
         except Exception as e:
             logger.error("Failed to initialize filesystem for job %s: %s", job_id, e)
@@ -289,6 +292,7 @@ class JobManager:
         description: str | None = None,
         pdb_code: str | None = None,
         space_group: str | None = None,
+        pipeline_config: PipelineConfig | None = None,
     ) -> JobInfo:
         """Create a new discovery job.
 
@@ -337,6 +341,7 @@ class JobManager:
             max_iterations=max_iterations,
             owner_id=owner_id,
             owner_uuid=owner_uuid,
+            pipeline_config=pipeline_config,
         )
 
         job_info = await self.get_job(job_id)

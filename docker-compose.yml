@@ -234,6 +234,9 @@ services:
       # Mount built-in skills directory
       - ./skills:/app/skills:ro
 
+      # Mount lifecycle-hook pipeline config (copied into each job dir on creation)
+      - ./pipeline.toml:/app/pipeline.toml:ro
+
       - launcher_socket:/run/launcher
 
     healthcheck:

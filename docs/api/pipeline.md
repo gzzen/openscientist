@@ -1,0 +1,212 @@
+# Lifecycle Pipeline, SSE & Artifacts API
+
+These endpoints form the headless seam backed directly by `jobs/<job_id>/events.jsonl` and `jobs/<job_id>/stages/`. All endpoints require `Authorization: Bearer <name:secret>` and enforce standard job RLS and public-viewer withholding.
+
+---
+
+## Pipeline Profiles & Config Overrides (`POST /api/v1/jobs`)
+
+When creating a job via `POST /api/v1/jobs`, pass `pipeline_profile` and/or `pipeline_config` to control lifecycle plugins (such as `review_agent`) for that job. If both are omitted, the deployment's root `pipeline.toml` is copied into the job directory.
+
+### Built-in Profiles
+
+| Profile | Plugins Enabled | `max_revision_rounds` | `max_revision_iterations` | Rubric |
+| --- | --- | --- | --- | --- |
+| `stock` | None (zero-plugin stock OpenScientist) | `2` | `3` | — |
+| `review` | `review_agent` (`after_report`, `on_error="warn"`) | `1` | `2` | `standard` |
+| `strict_review` | `review_agent` (`after_report`, `on_error="warn"`) | `2` | `3` | `strict` |
+
+### API Override Security Rules
+
+To keep the HTTP API safe for untrusted callers, `pipeline_config` overrides are strictly validated (violations return `400 Bad Request`):
+- Only built-in plugins (`review_agent`) are allowed; custom Python `target` import paths are rejected.
+- `review_agent` keys `base_url` and `api_key_env` cannot be set over the API (host-admin `pipeline.toml` only).
+- Server-side caps enforce `max_revision_rounds <= 5` and `max_revision_iterations <= 5`.
+
+---
+
+## Stream Job Events (SSE)
+
+`GET /api/v1/jobs/{job_id}/events`
+
+Streams `events.jsonl` entries as Server-Sent Events (`text/event-stream`). Supports automatic reconnect via the standard `Last-Event-ID` header.
+
+### Parameters & Headers
+
+| Name | Location | Default | Description |
+| --- | --- | --- | --- |
+| `Last-Event-ID` | Header | — | Resume strictly after this event `seq` (non-negative integer; returns `400` if invalid) |
+| `after_seq` | Query | `0` | Only emit events with `seq > after_seq` (combined with `Last-Event-ID` via `max`) |
+| `follow` | Query | `true` | Keep streaming until the job reaches a terminal state (`completed`/`failed`/`cancelled`); `false` flushes current backlog and closes immediately |
+
+### Example: Live Tail
+
+```bash
+curl -N -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  "$OPENSCIENTIST_URL/jobs/$JOB_ID/events"
+```
+
+### Example: Reconnect After Event `4`
+
+```bash
+curl -N \
+  -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  -H "Last-Event-ID: 4" \
+  "$OPENSCIENTIST_URL/jobs/$JOB_ID/events"
+```
+
+### Example: Backlog Snapshot (Non-Blocking)
+
+```bash
+curl -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  "$OPENSCIENTIST_URL/jobs/$JOB_ID/events?follow=false"
+```
+
+### Stream Format
+
+```text
+id: 1
+event: job_started
+data: {"seq":1,"ts":"2026-12-09T08:00:01Z","job_id":"01933e34-...","event":"job_started","hook":null,"plugin":null,"revision_round":null,"data":{"max_iterations":2,"investigation_mode":"autonomous"}}
+
+id: 4
+event: report_archived
+data: {"seq":4,"ts":"2026-12-09T08:04:12Z","job_id":"01933e34-...","event":"report_archived","hook":null,"plugin":null,"revision_round":0,"data":{"version":0,"artifact":{"path":"stages/reports/report_v0.md","kind":"report_version","label":"Report v0","mime_type":"text/markdown","metadata":{}}}}
+
+id: 6
+event: stage_completed
+data: {"seq":6,"ts":"2026-12-09T08:04:29Z","job_id":"01933e34-...","event":"stage_completed","hook":"after_report","plugin":"review_agent","revision_round":0,"data":{"status":"revise","duration_ms":16840,"summary":"Hypothesis H2 lacks a negative control.","target_hypotheses":["H2"],"artifacts":[{"path":"stages/review_agent/round_0/review_methodology.md","kind":"markdown_review","label":"Methodology Review","mime_type":"text/markdown","metadata":{"hypothesis_ids":["H2"]}}],"result_path":"stages/review_agent/round_0/result.json"}}
+```
+
+Idle active streams emit `: keepalive` comment frames every 15 seconds and close automatically once the job finishes.
+
+---
+
+## Get Stage Runs & Artifact Manifests
+
+`GET /api/v1/jobs/{job_id}/stages`
+
+Returns archived report versions, stage runs grouped by revision round, verdicts, `target_hypotheses`, and typed `ArtifactRef` entries (`markdown_review`, `report_version`, `structured_json`, `plot`, `approval_gate`).
+
+```bash
+curl -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  "$OPENSCIENTIST_URL/jobs/$JOB_ID/stages" | jq
+```
+
+### Response (`200 OK`)
+
+```json
+{
+  "job_id": "01933e34-8f6e-7890-abcd-ef1234567890",
+  "status": "completed",
+  "live_report_path": "final_report.md",
+  "report_versions": [
+    {
+      "version": 0,
+      "path": "stages/reports/report_v0.md",
+      "artifact": {
+        "path": "stages/reports/report_v0.md",
+        "kind": "report_version",
+        "label": "Report v0",
+        "mime_type": "text/markdown",
+        "metadata": {}
+      }
+    },
+    {
+      "version": 1,
+      "path": "stages/reports/report_v1.md",
+      "artifact": {
+        "path": "stages/reports/report_v1.md",
+        "kind": "report_version",
+        "label": "Report v1",
+        "mime_type": "text/markdown",
+        "metadata": {}
+      }
+    }
+  ],
+  "rounds": [
+    {
+      "revision_round": 0,
+      "stages": [
+        {
+          "plugin_name": "review_agent",
+          "hook": "after_report",
+          "revision_round": 0,
+          "status": "revise",
+          "summary": "Hypothesis H2 lacks a negative control.",
+          "target_hypotheses": ["H2"],
+          "artifacts": [
+            {
+              "path": "stages/review_agent/round_0/review_methodology.md",
+              "kind": "markdown_review",
+              "label": "Methodology Review",
+              "mime_type": "text/markdown",
+              "metadata": {"hypothesis_ids": ["H2"]}
+            }
+          ],
+          "duration_ms": 16840,
+          "error": null,
+          "metadata": {
+            "rubric": "strict",
+            "model": "deepseek-flash",
+            "major_issues": ["Missing negative control for H2"],
+            "minor_issues": []
+          }
+        }
+      ]
+    },
+    {
+      "revision_round": 1,
+      "stages": [
+        {
+          "plugin_name": "review_agent",
+          "hook": "after_report",
+          "revision_round": 1,
+          "status": "pass",
+          "summary": "All previous major issues resolved.",
+          "target_hypotheses": [],
+          "artifacts": [
+            {
+              "path": "stages/review_agent/round_1/review_final.md",
+              "kind": "markdown_review",
+              "label": "Final Review",
+              "mime_type": "text/markdown",
+              "metadata": {"hypothesis_ids": []}
+            }
+          ],
+          "duration_ms": 11200,
+          "error": null,
+          "metadata": {"rubric": "strict", "major_issues": [], "minor_issues": []}
+        }
+      ]
+    }
+  ],
+  "stages": ["...same StageResult items flattened and sorted by (revision_round, plugin_name)..."]
+}
+```
+
+---
+
+## Get Single Artifact File
+
+`GET /api/v1/jobs/{job_id}/artifacts/{rel_path}`
+
+Serves a single file from the job workspace using symlink-safe `O_NOFOLLOW` descriptor walks. Returns `404` for missing files, path-traversal attempts (`..`), symlinks, internal agent directories (`.git`, `.codex`, `.omp`), files over 50 MB, and files withheld from public readers (`data/`, `previews/`, transcripts, logs).
+
+### Examples
+
+```bash
+# Markdown critique written by review_agent
+curl -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  "$OPENSCIENTIST_URL/jobs/$JOB_ID/artifacts/stages/review_agent/round_0/review_methodology.md"
+
+# Pre-revision report v0 vs. post-revision report v1
+curl -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  "$OPENSCIENTIST_URL/jobs/$JOB_ID/artifacts/stages/reports/report_v0.md"
+curl -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  "$OPENSCIENTIST_URL/jobs/$JOB_ID/artifacts/stages/reports/report_v1.md"
+
+# Plot image
+curl -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  "$OPENSCIENTIST_URL/jobs/$JOB_ID/artifacts/plots/volcano.png" -o volcano.png
+```

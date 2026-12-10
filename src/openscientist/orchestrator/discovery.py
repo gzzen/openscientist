@@ -44,6 +44,11 @@ from openscientist.orchestrator.report import (
     _ReportOutcome,
     _run_report_generation_phase,
 )
+from openscientist.orchestrator.revision import (
+    notify_iteration_completed,
+    run_post_report_revision_loop,
+)
+from openscientist.plugins import PluginRunner, build_job_context
 from openscientist.providers.base import Provider
 from openscientist.settings import get_settings
 from openscientist.transcript import TranscriptEntry, save_transcript
@@ -228,6 +233,7 @@ async def _run_primary_discovery_loop(
     runtime: dict[str, Any],
     provenance_dir: Path,
     log_file: Path,
+    plugin_runner: PluginRunner | None = None,
 ) -> None:
     """Run initial and iterative discovery phases before report generation."""
     job_id = runtime["job_id"]
@@ -258,6 +264,15 @@ async def _run_primary_discovery_loop(
         prompt=initial_prompt,
         result=result,
         overwrite_log=True,
+    )
+    await notify_iteration_completed(
+        plugin_runner,
+        job_id=job_id,
+        job_dir=job_dir,
+        research_question=runtime["research_question"],
+        iteration=1,
+        max_iterations=max_iterations,
+        result=result,
     )
     if max_iterations > 1:
         await increment_ks_iteration(job_id)
@@ -309,6 +324,15 @@ async def _run_primary_discovery_loop(
             log_file=log_file,
             iteration=iteration,
             prompt=iteration_prompt,
+            result=result,
+        )
+        await notify_iteration_completed(
+            plugin_runner,
+            job_id=job_id,
+            job_dir=job_dir,
+            research_question=runtime["research_question"],
+            iteration=iteration,
+            max_iterations=max_iterations,
             result=result,
         )
         if iteration < max_iterations:
@@ -487,8 +511,28 @@ async def run_discovery_async(job_dir: Path) -> dict[str, Any]:
     provenance_dir = job_dir / "provenance"
     provenance_dir.mkdir(parents=True, exist_ok=True)
     log_file = job_dir / ITERATION_LOG_FILE
+    plugin_runner: PluginRunner | None = None
+    revision_round = 0
 
     try:
+        plugin_runner = PluginRunner.from_workspace(job_dir, job_id)
+        plugin_runner.event_sink.emit(
+            "job_started",
+            data={
+                "max_iterations": runtime["max_iterations"],
+                "investigation_mode": runtime["investigation_mode"],
+            },
+        )
+        await plugin_runner.run_hook(
+            "on_job_start",
+            build_job_context(
+                job_id,
+                job_dir,
+                revision_round=0,
+                research_question=runtime["research_question"],
+            ),
+        )
+
         # A budget limit (or a check the web could not answer in time) stops the
         # iterations but not the report, so the note is captured and the report
         # phase still runs.
@@ -500,10 +544,21 @@ async def run_discovery_async(job_dir: Path) -> dict[str, Any]:
                 runtime=runtime,
                 provenance_dir=provenance_dir,
                 log_file=log_file,
+                plugin_runner=plugin_runner,
             )
         except _BudgetStopError as stopped:
             stop_note = stopped.note
             logger.info("Discovery stopped at a budget limit for job %s: %s", job_id, stopped.note)
+
+        await plugin_runner.run_hook(
+            "before_report",
+            build_job_context(
+                job_id,
+                job_dir,
+                revision_round=0,
+                research_question=runtime["research_question"],
+            ),
+        )
         report_outcome = await _run_report_generation_phase(
             executor=executor,
             job_dir=job_dir,
@@ -511,7 +566,33 @@ async def run_discovery_async(job_dir: Path) -> dict[str, Any]:
             description=runtime.get("description"),
         )
         report_outcome = await _explained(job_id, report_outcome)
+        if report_outcome.success:
+            report_outcome, revision_round, stop_note = await run_post_report_revision_loop(
+                executor=executor,
+                job_dir=job_dir,
+                runtime=runtime,
+                provenance_dir=provenance_dir,
+                log_file=log_file,
+                plugin_runner=plugin_runner,
+                report_outcome=report_outcome,
+                stop_note=stop_note,
+            )
+        if report_outcome.success:
+            await plugin_runner.run_hook(
+                "on_job_complete",
+                build_job_context(
+                    job_id,
+                    job_dir,
+                    revision_round=revision_round,
+                    research_question=runtime["research_question"],
+                ),
+            )
         final_status = await _persist_final_status(job_dir, report_outcome, stop_note=stop_note)
+        plugin_runner.emit_safe(
+            "job_completed" if final_status == "completed" else "job_failed",
+            revision_round=revision_round,
+            data={"status": final_status, "error": report_outcome.error or None},
+        )
         ks = await KnowledgeState.load_from_database(job_id)
         return {
             "job_id": job_id,
@@ -522,6 +603,8 @@ async def run_discovery_async(job_dir: Path) -> dict[str, Any]:
 
     except _DiscoveryCancelledError:
         logger.info("Discovery cancelled for job %s", job_id)
+        if plugin_runner is not None:
+            plugin_runner.emit_safe("job_cancelled", revision_round=revision_round)
         ks = await KnowledgeState.load_from_database(job_id)
         return {
             "job_id": job_id,
@@ -532,6 +615,12 @@ async def run_discovery_async(job_dir: Path) -> dict[str, Any]:
 
     except Exception as e:
         logger.error("Discovery failed [%s]: %s", get_version_string(), e, exc_info=True)
+        if plugin_runner is not None:
+            plugin_runner.emit_safe(
+                "job_failed",
+                revision_round=revision_round,
+                data={"error": str(e)},
+            )
         try:
             await update_job_status(
                 job_dir,
@@ -574,11 +663,13 @@ def _append_log(
     tool_calls: int,
     write: bool = False,
     timed_out: bool = False,
+    label: str | None = None,
 ) -> None:
     """Append iteration summary to the log file."""
     mode = "w" if write else "a"
+    heading = label or f"Iteration {iteration}"
     with open(log_file, mode, encoding="utf-8") as f:
-        f.write(f"=== Iteration {iteration} ===\n")
+        f.write(f"=== {heading} ===\n")
         f.write(f"Prompt: {prompt}\n\n")
         f.write(f"Output: {output}\n\n")
         f.write(f"Tool calls: {tool_calls}\n\n")

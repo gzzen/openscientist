@@ -221,6 +221,23 @@ def list_job_files(job_dir: Path, relative: str | os.PathLike[str]) -> list[str]
         os.close(dir_fd)
 
 
+def list_job_subdirs(job_dir: Path, relative: str | os.PathLike[str]) -> list[str]:
+    """The names of the real subdirectories directly inside ``relative``
+    (the job directory itself for the empty path). Symlinks are never listed,
+    and a missing or linked directory yields []."""
+    parts = _validate_parts(relative, allow_empty=True)
+    try:
+        dir_fd, _ = _open_walk(job_dir, parts, leaf_is_dir=True)
+    except JobFileError:
+        return []
+    try:
+        return sorted(
+            entry.name for entry in os.scandir(dir_fd) if entry.is_dir(follow_symlinks=False)
+        )
+    finally:
+        os.close(dir_fd)
+
+
 def _create_and_write_fd(dir_fd: int, name: str, payload: bytes) -> None:
     """Create ``name`` fresh (refusing a planted entry) and write payload,
     addressing ``dir_fd`` so no parent of ``name`` is path-resolved."""
