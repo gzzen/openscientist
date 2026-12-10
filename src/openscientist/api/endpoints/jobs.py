@@ -106,7 +106,10 @@ class JobCreate(BaseModel):
     )
     pipeline_profile: str | None = Field(
         None,
-        description="Optional named lifecycle pipeline profile: 'stock', 'review', or 'strict_review'",
+        description=(
+            "Optional named lifecycle pipeline profile: "
+            "'stock', 'review', 'strict_review', 'interactive', or 'interactive_review'"
+        ),
         examples=["review"],
     )
     pipeline_config: dict[str, Any] | None = Field(

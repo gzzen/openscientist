@@ -4,15 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import AsyncGenerator
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
 import pytest
-from sqlalchemy import text
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from openscientist.database.models import FeedbackHistory
+from openscientist.api.auth import get_current_user_from_api_key
+from openscientist.api.endpoints import job_feedback, job_pipeline
+from openscientist.api.router import api_router
+from openscientist.database.models import FeedbackHistory, Job, User
+from openscientist.database.rls import set_current_user, use_app_role
+from openscientist.database.session import get_session
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.orchestrator import discovery
 from openscientist.orchestrator import iteration as iteration_mod
@@ -23,7 +31,10 @@ from openscientist.plugins import (
     JobContext,
     PluginRunner,
     StageResult,
+    WorkspaceLayout,
+    dump_pipeline_toml,
     read_events,
+    resolve_api_pipeline_config,
 )
 from tests.plugins.conftest import FakeDiscoveryExecutor, JobTestEnv, patch_orchestrator_io
 
@@ -310,3 +321,122 @@ async def test_coinvestigate_timeout_policies_finish_and_cancel(
     res_can = await run_discovery_async(env_can.job_dir)
     assert res_can["status"] == "cancelled"
     assert exec_can.discovery_turns == 1
+
+
+@pytest.mark.asyncio
+async def test_merged_interactive_profile_with_real_iteration_summary_and_feedback_api(
+    make_job_env: Any,
+    test_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Full merged test: real interactive profile + real IterationSummaryPlugin + real POST /feedback + GET /stages."""
+    env: JobTestEnv = await make_job_env(max_iterations=1, investigation_mode="coinvestigate")
+
+    cfg = resolve_api_pipeline_config(
+        profile="interactive",
+        overrides={
+            "pipeline": {"feedback_timeout_seconds": 30, "on_feedback_timeout": "continue"},
+            "plugins": [{"name": "iteration_summary", "config": {"mode": "deterministic"}}],
+        },
+    )
+    assert cfg is not None
+    (env.job_dir / "pipeline.toml").write_text(dump_pipeline_toml(cfg), encoding="utf-8")
+
+    async with AsyncSession(test_engine, expire_on_commit=False) as session:
+        job_row = (
+            await session.execute(select(Job).where(Job.id == UUID(env.job_id)))
+        ).scalar_one()
+        owner = (
+            await session.execute(select(User).where(User.id == job_row.owner_id))
+        ).scalar_one()
+
+    app = FastAPI()
+
+    async def override_get_session() -> AsyncGenerator[AsyncSession, None]:
+        async with AsyncSession(test_engine, expire_on_commit=False) as user_session:
+            await use_app_role(user_session)
+            await set_current_user(user_session, owner.id)
+            yield user_session
+
+    async def override_get_user() -> User:
+        return owner
+
+    app.dependency_overrides[get_session] = override_get_session
+    app.dependency_overrides[get_current_user_from_api_key] = override_get_user
+    app.include_router(api_router)
+
+    async def _web_admin_settings() -> SimpleNamespace:
+        async with test_engine.connect() as conn:
+            cap = (
+                await conn.execute(text("SELECT max_iterations FROM admin_settings"))
+            ).scalar_one()
+        return SimpleNamespace(max_iterations=int(cap))
+
+    monkeypatch.setattr(job_feedback, "current_admin_settings", _web_admin_settings)
+    monkeypatch.setattr(job_pipeline, "_get_jobs_dir", lambda: env.job_dir.parent)
+    executor = _PlottingCoinvestigateExecutor(env.job_id, env.job_dir)
+    patch_orchestrator_io(monkeypatch, executor)
+    monkeypatch.setattr(iteration_mod, "FEEDBACK_POLL_INTERVAL_SECONDS", 0.02)
+
+    async def api_client_driver() -> None:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # Pause 1: inspect awaiting_feedback + fetch iter_1 summary via /artifacts + continue via POST /feedback
+            await _wait_for_db_status(test_engine, env.job_id, "awaiting_feedback")
+            awaiting_1 = [e for e in read_events(env.job_dir) if e.event == "awaiting_feedback"][-1]
+            assert (
+                awaiting_1.data["summary_artifact"] == "stages/iteration_summary/iter_1/summary.md"
+            )
+            assert awaiting_1.data["visualizations"] == ["provenance/iter1_plot.png"]
+
+            summary_resp = await client.get(
+                f"/api/v1/jobs/{env.job_id}/artifacts/stages/iteration_summary/iter_1/summary.md"
+            )
+            assert summary_resp.status_code == 200
+            assert "![Iter1 Plot](provenance/iter1_plot.png)" in summary_resp.text
+
+            cont_resp = await client.post(
+                f"/api/v1/jobs/{env.job_id}/feedback",
+                json={"action": "continue", "feedback": "Validate subgroup interaction next."},
+            )
+            assert cont_resp.status_code == 200, cont_resp.text
+            assert cont_resp.json()["max_iterations"] == 2
+            assert cont_resp.json()["status"] == "running"
+
+            # Pause 2: wait for iter_2 summary manifest, then finish via POST /feedback
+            while not (
+                env.job_dir / "stages" / "iteration_summary" / "iter_2" / "summary.md"
+            ).is_file():
+                await asyncio.sleep(0.02)
+            await _wait_for_db_status(test_engine, env.job_id, "awaiting_feedback")
+
+            stages_resp = await client.get(f"/api/v1/jobs/{env.job_id}/stages")
+            assert stages_resp.status_code == 200
+            stage_items = stages_resp.json()["stages"]
+            assert [(s["plugin_name"], s["iteration"]) for s in stage_items] == [
+                ("iteration_summary", 1),
+                ("iteration_summary", 2),
+            ]
+
+            fin_resp = await client.post(
+                f"/api/v1/jobs/{env.job_id}/feedback",
+                json={"action": "finish", "feedback": "Summarize subgroup validation clearly."},
+            )
+            assert fin_resp.status_code == 200, fin_resp.text
+            assert fin_resp.json()["status"] == "generating_report"
+
+    driver = asyncio.create_task(api_client_driver())
+    result = await run_discovery_async(env.job_dir)
+    await driver
+
+    assert result["status"] == "completed"
+    assert executor.discovery_turns == 2
+    assert any("Validate subgroup interaction next." in p for p, _ in executor.turns)
+    assert any(
+        "final_report.md" in p and "Summarize subgroup validation clearly." in p
+        for p, _ in executor.turns
+    )
+    loaded = WorkspaceLayout(env.job_dir).load_stage_results()
+    assert [(r.plugin_name, r.iteration, r.status) for r in loaded] == [
+        ("iteration_summary", 1, "pass"),
+        ("iteration_summary", 2, "pass"),
+    ]

@@ -10,18 +10,32 @@ When creating a job via `POST /api/v1/jobs`, pass `pipeline_profile` and/or `pip
 
 ### Built-in Profiles
 
-| Profile | Plugins Enabled | `max_revision_rounds` | `max_revision_iterations` | Rubric |
-| --- | --- | --- | --- | --- |
-| `stock` | None (zero-plugin stock OpenScientist) | `2` | `3` | — |
-| `review` | `review_agent` (`after_report`, `on_error="warn"`) | `1` | `2` | `standard` |
-| `strict_review` | `review_agent` (`after_report`, `on_error="warn"`) | `2` | `3` | `strict` |
+| Profile | Plugins Enabled | `max_revision_rounds` | `max_revision_iterations` | Feedback Timeout | Notes |
+| --- | --- | --- | --- | --- | --- |
+| `stock` | None (zero-plugin stock OpenScientist) | `2` | `3` | `900s` (`continue`) | Baseline discovery |
+| `review` | `review_agent` (`after_report`, `on_error="warn"`) | `1` | `2` | `900s` (`continue`) | `standard` review rubric |
+| `strict_review` | `review_agent` (`after_report`, `on_error="warn"`) | `2` | `3` | `900s` (`continue`) | `strict` review rubric |
+| `interactive` | `iteration_summary` (`after_iteration`, `on_error="warn"`) | `0` | `1` | `900s` (`continue`) | Pair with `investigation_mode="coinvestigate"` for conversational turns |
+| `interactive_review` | `iteration_summary` (`after_iteration`) + `review_agent` (`after_report`) | `2` | `3` | `900s` (`continue`) | Conversational iterations + strict post-report peer review |
+
+### Pipeline Settings & Built-in Plugin Options
+
+Under `pipeline_config.pipeline`:
+- `max_revision_rounds` (`0..5` via API), `max_revision_iterations` (`1..5` via API), `default_timeout_seconds` (`> 0`)
+- `feedback_timeout_seconds` (`10..7200` via API, default `900`): seconds to wait in `awaiting_feedback` before applying `on_feedback_timeout`
+- `on_feedback_timeout` (`"continue"` | `"finish"` | `"cancel"`, default `"continue"`): action taken if the user does not respond before timeout
+
+Under `plugins[].config` for `iteration_summary` (`after_iteration`):
+- `mode` (`"llm"` | `"deterministic"`, default `"llm"`): LLM-synthesized conversational briefing or zero-LLM deterministic summary
+- `fallback_to_deterministic` (bool, default `true`): gracefully fall back to deterministic summary if the LLM call fails
+- `model`, `temperature` (default `0.2`), `max_output_tokens` (default `8192`), `reasoning_effort` (`"low"` | `"medium"` | `"high"` | `"max"`), `request_timeout_seconds` (default `90.0`)
 
 ### API Override Security Rules
 
 To keep the HTTP API safe for untrusted callers, `pipeline_config` overrides are strictly validated (violations return `400 Bad Request`):
-- Only built-in plugins (`review_agent`) are allowed; custom Python `target` import paths are rejected.
-- `review_agent` keys `base_url` and `api_key_env` cannot be set over the API (host-admin `pipeline.toml` only).
-- Server-side caps enforce `max_revision_rounds <= 5` and `max_revision_iterations <= 5`.
+- Only built-in plugins (`iteration_summary`, `review_agent`) are allowed; custom Python `target` import paths are rejected.
+- `base_url` and `api_key_env` cannot be set over the API on either `review_agent` or `iteration_summary` (host-admin `pipeline.toml` only).
+- Server-side caps enforce `max_revision_rounds <= 5`, `max_revision_iterations <= 5`, and `feedback_timeout_seconds <= 7200`.
 
 ---
 
@@ -113,7 +127,7 @@ Respond to `awaiting_feedback` via [`POST /api/v1/jobs/{job_id}/feedback`](jobs.
 
 `GET /api/v1/jobs/{job_id}/stages`
 
-Returns archived report versions, stage runs grouped by revision round, verdicts, `target_hypotheses`, and typed `ArtifactRef` entries (`markdown_review`, `report_version`, `structured_json`, `plot`, `approval_gate`).
+Returns archived report versions, stage runs (both `round_*` post-report stages and `iter_*` per-iteration stages with `iteration` set), revision rounds, verdicts, `target_hypotheses`, and typed `ArtifactRef` entries (`markdown_review`, `iteration_summary`, `report_version`, `structured_json`, `plot`, `approval_gate`).
 
 ```bash
 curl -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
@@ -223,6 +237,10 @@ Serves a single file from the job workspace using symlink-safe `O_NOFOLLOW` desc
 ### Examples
 
 ```bash
+# Markdown summary written by iteration_summary after iteration 1
+curl -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  "$OPENSCIENTIST_URL/jobs/$JOB_ID/artifacts/stages/iteration_summary/iter_1/summary.md"
+
 # Markdown critique written by review_agent
 curl -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
   "$OPENSCIENTIST_URL/jobs/$JOB_ID/artifacts/stages/review_agent/round_0/review_methodology.md"

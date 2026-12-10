@@ -74,6 +74,41 @@ curl -sS -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
 diff -u report_v0.md report_v1.md
 ```
 
+## Conversational Co-Investigation Quickstart (Summarize → Feedback → Continue / Finish)
+
+```bash
+# 1. Start a co-investigation job with per-iteration summaries (and optional peer review)
+JOB_ID=$(curl -sS -X POST "$OPENSCIENTIST_URL/jobs" \
+  -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "research_question": "Does treatment X reduce biomarker Y?",
+    "investigation_mode": "coinvestigate",
+    "max_iterations": 2,
+    "pipeline_profile": "interactive_review"
+  }' | jq -r '.id')
+
+# 2. Stream SSE events (watch for knowledge_updated, stage_completed, and awaiting_feedback)
+curl -N -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  "$OPENSCIENTIST_URL/jobs/$JOB_ID/events"
+
+# 3. Once awaiting_feedback arrives, fetch the iteration summary and generated plots
+curl -sS -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  "$OPENSCIENTIST_URL/jobs/$JOB_ID/artifacts/stages/iteration_summary/iter_1/summary.md"
+
+# 4. Continue with feedback (auto-extends max_iterations up to admin cap when at horizon)
+curl -sS -X POST "$OPENSCIENTIST_URL/jobs/$JOB_ID/feedback" \
+  -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"action": "continue", "feedback": "Stratify by age > 60 and check confounders."}' | jq
+
+# 5. When ready to wrap up after any iteration, conclude and write final_report.md
+curl -sS -X POST "$OPENSCIENTIST_URL/jobs/$JOB_ID/feedback" \
+  -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"action": "finish", "feedback": "Highlight the subgroup analysis in the summary."}' | jq
+```
+
 ## Common Error Codes
 
 | Status | Meaning |
