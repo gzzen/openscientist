@@ -32,10 +32,10 @@ async def notify_iteration_completed(
     iteration: int,
     max_iterations: int,
     result: IterationResult,
-) -> None:
+) -> list[StageResult]:
     """Emit ``iteration_completed`` and invoke ``after_iteration`` plugins."""
     if plugin_runner is None:
-        return
+        return []
     plugin_runner.event_sink.emit(
         "iteration_completed",
         revision_round=0,
@@ -53,7 +53,7 @@ async def notify_iteration_completed(
         research_question=research_question,
         metadata={"iteration": iteration, "max_iterations": max_iterations},
     )
-    await plugin_runner.run_hook("after_iteration", ctx)
+    return await plugin_runner.run_hook("after_iteration", ctx)
 
 
 async def _run_revision_iterations(

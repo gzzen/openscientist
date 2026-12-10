@@ -206,6 +206,8 @@ async def _run_report_turn(
     research_question: str,
     ks: KnowledgeState,
     description: str | None,
+    *,
+    closing_feedback: str | None = None,
 ) -> tuple[IterationResult, bool]:
     """Run the report turn, re-asking until the model creates final_report.md.
 
@@ -228,6 +230,7 @@ async def _run_report_turn(
             ks,
             job_dir=job_dir,
             description=description,
+            closing_feedback=closing_feedback,
             file_write_tool=file_write_tool,
             context_window_tokens=budget_tokens,
         )
@@ -271,6 +274,7 @@ async def _run_report_turn(
                 ks,
                 job_dir=job_dir,
                 description=description,
+                closing_feedback=closing_feedback,
                 file_write_tool=file_write_tool,
                 context_window_tokens=budget_tokens,
             ),
@@ -322,7 +326,9 @@ async def _begin_report_phase(job_dir: Path) -> None:
     """Move the job to generating_report, unless it stopped running meanwhile."""
     from openscientist.orchestrator.discovery import _DiscoveryCancelledError
 
-    if not await update_job_status(job_dir, "generating_report", allowed_from=("running",)):
+    if not await update_job_status(
+        job_dir, "generating_report", allowed_from=("running", "generating_report")
+    ):
         raise _DiscoveryCancelledError(f"Job {job_dir.name} is no longer running")
 
 
@@ -331,13 +337,20 @@ async def _run_report_generation_phase(
     job_dir: Path,
     research_question: str,
     description: str | None = None,
+    *,
+    closing_feedback: str | None = None,
 ) -> _ReportOutcome:
     """Run the report and consensus turns (each with bounded retries) and output
     artifact handling, with the job in generating_report."""
     await _begin_report_phase(job_dir)
     ks = await KnowledgeState.load_from_database(job_dir.name)
     report_result, report_success = await _run_report_turn(
-        executor, job_dir, research_question, ks, description
+        executor,
+        job_dir,
+        research_question,
+        ks,
+        description,
+        closing_feedback=closing_feedback,
     )
     _save_report_transcript(job_dir, report_result.transcript)
     report_path = job_dir / "final_report.md"

@@ -151,7 +151,11 @@ async def make_job_env(
     created: list[tuple[str, str, UUID]] = []
     monkeypatch.delenv(PIPELINE_CONFIG_ENV, raising=False)
 
-    async def _create(*, max_iterations: int = 1) -> JobTestEnv:
+    async def _create(
+        *,
+        max_iterations: int = 1,
+        investigation_mode: str = "autonomous",
+    ) -> JobTestEnv:
         async with _committed(test_engine) as session:
             owner = User(email=f"hooks-{uuid4().hex[:10]}@example.com", name="Hooks Owner")
             session.add(owner)
@@ -162,6 +166,7 @@ async def make_job_env(
                 status="running",
                 max_iterations=max_iterations,
                 current_iteration=1,
+                investigation_mode=investigation_mode,
                 llm_provider="anthropic",
                 llm_config={"model": "claude-sonnet-4-6"},
             )
