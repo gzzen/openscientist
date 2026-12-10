@@ -10,6 +10,7 @@ from nicegui import ui
 from sqlalchemy import select
 
 from openscientist.database.models import User
+from openscientist.database.search import contains
 from openscientist.job.types import JobStatus
 from openscientist.webapp_components.utils.permissions import admin_access
 
@@ -174,6 +175,36 @@ def render_empty_state(message: str) -> None:
     ui.label(message).classes("text-gray-500 text-center p-8")
 
 
+def render_table_search(
+    placeholder: str, on_search: Callable[[str], Awaitable[None]] | None = None
+) -> ui.input:
+    """The search box placed directly above a table.
+
+    A table that fetches its rows from the database passes ``on_search``, which
+    hears the text once typing pauses. A table holding every row already filters
+    them in the browser with ``table.bind_filter_from(search, "value")``. The box
+    lives outside whatever the table is rebuilt in, so a rebuild keeps the text.
+    """
+    search = ui.input(placeholder=placeholder).props("clearable outlined dense debounce=300")
+    search.classes("w-full max-w-md")
+    with search.add_slot("prepend"):
+        ui.icon("search")
+    if on_search is not None:
+        run_search = on_search
+        search.on_value_change(lambda event: run_search(event.value or ""))
+    return search
+
+
+def render_field_row() -> ui.row:
+    """The row holding outlined dense fields and the buttons acting on them.
+
+    Its children line up with the top of the field boxes and its buttons take
+    their 40px height, so the space a field keeps for its validation message
+    never pushes a button down.
+    """
+    return ui.row().classes("os-field-row w-full gap-4")
+
+
 def render_permission_badge_slot() -> str:
     """Quasar slot template rendering the permission level as a colored badge."""
     return r"""
@@ -293,7 +324,7 @@ async def render_user_search(
             async with access.session() as session:
                 stmt = (
                     select(User)
-                    .where(User.email.ilike(f"%{query}%") | User.name.ilike(f"%{query}%"))
+                    .where(contains(User.email, query) | contains(User.name, query))
                     .limit(10)
                 )
                 result = await session.execute(stmt)
@@ -338,8 +369,18 @@ async def render_user_search(
     return search_input, results_container
 
 
+FIELD_ROW_STYLES = """
+<style>
+.os-field-row > .q-btn {
+    box-sizing: border-box;
+    height: 40px;
+}
+</style>
+"""
+
+
 def _inject_density_styles() -> None:
-    """Register the shared density CSS: compact cards and a wrapped environment tooltip.
+    """Register the shared density CSS for compact cards, field rows and the env tooltip.
 
     Call exactly once at app bootstrap (same reason as ``_inject_pubmed_badge_styles``).
     """
@@ -375,6 +416,7 @@ def _inject_density_styles() -> None:
         """,
         shared=True,
     )
+    ui.add_head_html(FIELD_ROW_STYLES, shared=True)
 
 
 def _inject_thinking_status_styles() -> None:
