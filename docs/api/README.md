@@ -41,7 +41,7 @@ curl "$OPENSCIENTIST_URL/health"
 
 | Area | Doc | Endpoints |
 | --- | --- | --- |
-| **Jobs** | [jobs.md](jobs.md) | `POST /jobs`, `GET /jobs`, `GET /jobs/{id}`, `GET /jobs/{id}/status`, `POST /jobs/{id}/cancel`, `PUT /jobs/{id}/visibility`, `GET /jobs/{id}/report`, `GET /jobs/{id}/artifacts` |
+| **Jobs** | [jobs.md](jobs.md) | `POST /jobs`, `GET /jobs`, `GET /jobs/{id}`, `GET /jobs/{id}/status`, `GET /jobs/{id}/knowledge`, `GET /jobs/{id}/actions`, `POST /jobs/{id}/cancel`, `PUT /jobs/{id}/visibility`, `GET /jobs/{id}/report`, `GET /jobs/{id}/artifacts` |
 | **Lifecycle Pipeline & SSE** *(new)* | [pipeline.md](pipeline.md) | `POST /jobs` (`pipeline_profile` / `pipeline_config`), `GET /jobs/{id}/events`, `GET /jobs/{id}/stages`, `GET /jobs/{id}/artifacts/{rel_path}` |
 | **API Keys, Shares & Skills** | [keys-shares-skills.md](keys-shares-skills.md) | `/keys/*`, `/shares/*`, `/skills/*` |
 

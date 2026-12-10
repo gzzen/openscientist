@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
@@ -29,6 +32,7 @@ from openscientist.job_files import (
     read_job_file_text,
     serve_job_file,
 )
+from openscientist.knowledge_state_db import job_page_snapshot
 from openscientist.plugins import (
     EVENTS_FILENAME,
     LIVE_REPORT_FILENAME,
@@ -120,6 +124,105 @@ def _format_sse_event(record: EventRecord) -> str:
     return f"id: {record.seq}\nevent: {record.event}\ndata: {record.model_dump_json()}\n\n"
 
 
+@dataclass(frozen=True)
+class _LiveKnowledgeSnapshot:
+    """Compact probe compared across SSE ticks to detect KnowledgeState or plot changes."""
+
+    status: str
+    current_iteration: int
+    agent_status: str | None
+    action_counts: dict[int, dict[str, int]]
+    hypotheses: tuple[int, datetime | None]
+    findings: tuple[int, datetime | None]
+    literature: tuple[int, datetime | None]
+    summaries: tuple[int, datetime | None]
+    plot_names: tuple[str, ...]
+
+
+async def _read_live_snapshot(
+    session: AsyncSession, job_uuid: UUID, job_dir: Path
+) -> _LiveKnowledgeSnapshot | None:
+    probe = await job_page_snapshot(session, job_uuid)
+    if probe is None:
+        return None
+    _, snap = probe
+    plot_names = tuple(
+        name for name in list_job_files(job_dir, "provenance") if name.endswith((".png", ".json"))
+    )
+    return _LiveKnowledgeSnapshot(
+        status=snap.status,
+        current_iteration=snap.current_iteration,
+        agent_status=snap.agent_status,
+        action_counts=snap.action_counts,
+        hypotheses=snap.hypotheses,
+        findings=snap.findings,
+        literature=snap.literature,
+        summaries=snap.summaries,
+        plot_names=plot_names,
+    )
+
+
+async def _fetch_live_snapshot(
+    job_uuid: UUID, user_id: UUID, job_dir: Path
+) -> _LiveKnowledgeSnapshot | None:
+    try:
+        async with thread_safe_user_session(user_id) as poll_session:
+            return await _read_live_snapshot(poll_session, job_uuid, job_dir)
+    except Exception as exc:
+        logger.warning("Failed to refresh snapshot for job %s during SSE: %s", job_uuid, exc)
+        return None
+
+
+def _diff_knowledge_snapshots(
+    previous: _LiveKnowledgeSnapshot, current: _LiveKnowledgeSnapshot
+) -> list[str]:
+    changed: list[str] = []
+    if previous.current_iteration != current.current_iteration:
+        changed.append("iteration")
+    if previous.agent_status != current.agent_status:
+        changed.append("agent_status")
+    if previous.hypotheses != current.hypotheses:
+        changed.append("hypotheses")
+    if previous.findings != current.findings:
+        changed.append("findings")
+    if previous.literature != current.literature:
+        changed.append("literature")
+    if previous.summaries != current.summaries:
+        changed.append("iteration_summaries")
+    if previous.action_counts != current.action_counts:
+        changed.append("actions")
+    if previous.plot_names != current.plot_names:
+        changed.append("visualizations")
+    return changed
+
+
+def _format_knowledge_updated_sse(
+    job_id: str, snapshot: _LiveKnowledgeSnapshot, changed: list[str]
+) -> str:
+    """Format an ephemeral SSE frame (no ``id:`` line so ``Last-Event-ID`` stays on events.jsonl)."""
+    total_actions = sum(
+        count for per_iter in snapshot.action_counts.values() for count in per_iter.values()
+    )
+    plot_count = sum(1 for name in snapshot.plot_names if name.endswith(".png"))
+    payload = {
+        "job_id": job_id,
+        "ts": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        "status": snapshot.status,
+        "current_iteration": snapshot.current_iteration,
+        "agent_status": snapshot.agent_status,
+        "changed": changed,
+        "counts": {
+            "hypotheses": snapshot.hypotheses[0],
+            "findings": snapshot.findings[0],
+            "literature": snapshot.literature[0],
+            "iteration_summaries": snapshot.summaries[0],
+            "visualizations": plot_count,
+            "actions": total_actions,
+        },
+    }
+    return f"event: knowledge_updated\ndata: {json.dumps(payload, separators=(',', ':'))}\n\n"
+
+
 async def _fetch_job_status(job_uuid: UUID, user_id: UUID) -> str | None:
     try:
         async with thread_safe_user_session(user_id) as poll_session:
@@ -174,10 +277,14 @@ async def stream_job_events(
     user_id = user.id
     initial_status = job.status
     job_dir = _get_jobs_dir() / str(job_uuid)
+    initial_snapshot: _LiveKnowledgeSnapshot | None = None
+    if follow and initial_status not in _TERMINAL_JOB_STATUSES:
+        initial_snapshot = await _read_live_snapshot(session, job_uuid, job_dir)
 
     async def event_generator() -> AsyncIterator[str]:
         cursor = start_seq
         current_status = initial_status
+        last_snapshot = initial_snapshot
         last_activity = time.monotonic()
         last_status_check = time.monotonic()
 
@@ -199,10 +306,16 @@ async def stream_job_events(
 
             now = time.monotonic()
             if now - last_status_check >= SSE_DB_STATUS_CHECK_SECONDS:
-                refreshed = await _fetch_job_status(job_uuid, user_id)
+                snapshot = await _fetch_live_snapshot(job_uuid, user_id, job_dir)
                 last_status_check = now
-                if refreshed is not None:
-                    current_status = refreshed
+                if snapshot is not None:
+                    if last_snapshot is not None:
+                        changed = _diff_knowledge_snapshots(last_snapshot, snapshot)
+                        if changed:
+                            yield _format_knowledge_updated_sse(str(job_uuid), snapshot, changed)
+                            last_activity = now
+                    last_snapshot = snapshot
+                    current_status = snapshot.status
                 if current_status in _TERMINAL_JOB_STATUSES:
                     # Flush one final pass for any trailing events written before exit.
                     for record in _read_safe_events(job_dir, after_seq=cursor):

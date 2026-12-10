@@ -80,6 +80,17 @@ data: {"seq":6,"ts":"2026-12-09T08:04:29Z","job_id":"01933e34-...","event":"stag
 
 Idle active streams emit `: keepalive` comment frames every 15 seconds and close automatically once the job finishes.
 
+### Live `knowledge_updated` Events (Mid-Iteration Progress)
+
+While `follow=true` on an active job, the SSE stream also checks the job's database snapshot and `provenance/` plot directory every 2 seconds (the same RLS-enforced probe used by the web UI). Whenever `KnowledgeState` or plot files change mid-iteration, the stream emits an **ephemeral** `knowledge_updated` frame (intentionally omitting `id:` so `Last-Event-ID` stays anchored to durable `events.jsonl` sequence numbers):
+
+```text
+event: knowledge_updated
+data: {"job_id":"01933e34-...","ts":"2026-12-10T01:42:10Z","status":"running","current_iteration":1,"agent_status":"Running Python analysis","changed":["findings","actions","visualizations"],"counts":{"hypotheses":2,"findings":1,"literature":3,"iteration_summaries":0,"visualizations":1,"actions":5}}
+```
+
+Clients can listen for `knowledge_updated` and refetch [`GET /api/v1/jobs/{job_id}/knowledge`](jobs.md#get-job-knowledge-state) or [`GET /api/v1/jobs/{job_id}/actions`](jobs.md#list-job-actions) only when the sections they display appear in `changed`.
+
 ---
 
 ## Get Stage Runs & Artifact Manifests

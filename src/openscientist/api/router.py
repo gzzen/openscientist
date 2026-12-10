@@ -7,6 +7,7 @@ from slowapi import Limiter
 from slowapi.util import get_remote_address
 
 from .endpoints import (
+    job_knowledge_router,
     job_pipeline_router,
     jobs_router,
     keys_router,
@@ -21,6 +22,7 @@ limiter = Limiter(key_func=get_remote_address)
 api_router = APIRouter(prefix="/api/v1")
 
 api_router.include_router(jobs_router)
+api_router.include_router(job_knowledge_router)
 api_router.include_router(job_pipeline_router)
 api_router.include_router(keys_router)
 api_router.include_router(shares_router)
