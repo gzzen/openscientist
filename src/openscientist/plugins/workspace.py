@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from openscientist.job_container.identity import JOB_FILE_MODE
 from openscientist.plugins.contracts import (
     LIVE_REPORT_FILENAME,
     ArtifactRef,
@@ -54,6 +55,7 @@ def _atomic_write_bytes(dest: Path, data: bytes) -> None:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
             handle.flush()
+        os.chmod(tmp_path, JOB_FILE_MODE)
         os.replace(tmp_path, dest)
     except BaseException:
         tmp_path.unlink(missing_ok=True)

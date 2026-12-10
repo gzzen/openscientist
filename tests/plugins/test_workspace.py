@@ -103,6 +103,10 @@ def test_relpath_resolves_inside_workspace_and_blocks_escapes(tmp_path: Path) ->
 
 
 def test_archive_report_preserves_live_report_and_versions(tmp_path: Path) -> None:
+    import stat
+
+    from openscientist.job_container.identity import JOB_FILE_MODE
+
     live = tmp_path / "final_report.md"
     live.write_text("# Draft v0\n", encoding="utf-8")
 
@@ -113,7 +117,9 @@ def test_archive_report_preserves_live_report_and_versions(tmp_path: Path) -> No
         label="Report v0",
         mime_type="text/markdown",
     )
-    assert (tmp_path / "stages" / "reports" / "report_v0.md").read_text("utf-8") == "# Draft v0\n"
+    archived_v0 = tmp_path / "stages" / "reports" / "report_v0.md"
+    assert archived_v0.read_text("utf-8") == "# Draft v0\n"
+    assert stat.S_IMODE(archived_v0.stat().st_mode) == JOB_FILE_MODE
     assert live.read_text("utf-8") == "# Draft v0\n"
 
     live.write_text("# Revised v1\n", encoding="utf-8")

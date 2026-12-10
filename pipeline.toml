@@ -22,4 +22,8 @@ timeout_seconds = 180.0
 rubric = "strict"
 include_execution_logs = true
 temperature = 0.1
-max_output_tokens = 4096
+# Reasoning models (e.g. deepseek-flash, deepseek-v4-pro, o3) count thinking + output
+# tokens against max_output_tokens; 16384 leaves headroom for reasoning + JSON critique.
+max_output_tokens = 16384
+# Optional reasoning effort override for OpenAI/DeepSeek Responses models ("low", "medium", "high", "max").
+# reasoning_effort = "low"

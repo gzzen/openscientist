@@ -30,6 +30,7 @@ from openscientist.plugins import (
     read_events,
 )
 from openscientist.plugins.builtin.review_agent import (
+    _extract_response_text,
     _parse_review_verdict,
     _sanitize_review_filename,
 )
@@ -102,6 +103,55 @@ def test_parse_review_verdict_handles_plain_fenced_preamble_and_errors() -> None
 
     with pytest.raises(ValueError, match="ReviewVerdict schema"):
         _parse_review_verdict(json.dumps({"status": "maybe", "summary": "bad"}))
+
+
+def test_parse_review_verdict_handles_braces_in_prose_and_nested_code_fences() -> None:
+    payload = _sample_revise_verdict_dict()
+    payload["reviews"][0]["content_markdown"] = (
+        "# Critique\n\nRe-run this check:\n```python\nd = {'a': 1}\nprint(d)\n```\n"
+    )
+    raw = json.dumps(payload)
+    wrapped = (
+        "Checking hypothesis {H2} and formula \\alpha_{i} first.\n\n"
+        f"```json\n{raw}\n```\n\n"
+        "End of review {done}."
+    )
+    verdict = _parse_review_verdict(wrapped)
+    assert verdict.status == "revise"
+    assert verdict.target_hypotheses == ["H2"]
+    assert "```python" in verdict.reviews[0].content_markdown
+
+    # Also verify unfenced JSON surrounded by prose with {braces}
+    unfenced = f"Reviewing {{H2}} first:\n{raw}\nDone {{ok}}."
+    verdict2 = _parse_review_verdict(unfenced)
+    assert verdict2.status == "revise"
+    assert verdict2.target_hypotheses == ["H2"]
+
+
+def test_extract_response_text_ignores_reasoning_items_in_openai_responses() -> None:
+    verdict_json = json.dumps(_sample_pass_verdict_dict())
+    payload = {
+        "output": [
+            {
+                "type": "reasoning",
+                "content": [
+                    {
+                        "type": "reasoning_text",
+                        "text": "Let me inspect {H1} and {H2} carefully before outputting JSON.",
+                    }
+                ],
+            },
+            {
+                "type": "message",
+                "content": [
+                    {"type": "output_text", "text": verdict_json},
+                ],
+            },
+        ]
+    }
+    extracted = _extract_response_text("openai_responses", payload)
+    assert extracted == verdict_json
+    assert _parse_review_verdict(extracted).status == "pass"
 
 
 def test_sanitize_review_filename_prevents_traversal_and_deduplicates() -> None:
@@ -510,3 +560,101 @@ rubric = "strict"
         "stage_completed",
         "job_completed",
     ]
+
+
+@pytest.mark.asyncio
+async def test_default_max_output_tokens_and_reasoning_effort_forwarding(
+    tmp_path: Path,
+) -> None:
+    """Reasoning models share max_output_tokens across thinking + JSON output."""
+    assert ReviewAgentConfig().max_output_tokens >= 16_384
+
+    captured: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(200, json={"output_text": json.dumps(_sample_pass_verdict_dict())})
+
+    job_dir = tmp_path / "job-reasoning-effort"
+    job_dir.mkdir()
+    (job_dir / "final_report.md").write_text("# Report\n\nSome findings.\n", encoding="utf-8")
+
+    plugin = ReviewAgentPlugin(
+        config={
+            "model": "deepseek-flash",
+            "api_format": "openai_responses",
+            "base_url": "https://api.example.test",
+            "reasoning_effort": "low",
+        },
+        http_transport=httpx.MockTransport(handler),
+    )
+    ctx = build_job_context("job-reasoning-effort", job_dir, research_question="Q")
+    result = await plugin.run("after_report", ctx)
+
+    assert result.status == "pass"
+    assert len(captured) == 1
+    assert captured[0]["max_output_tokens"] >= 16_384
+    assert captured[0]["reasoning"] == {"effort": "low"}
+
+
+@pytest.mark.asyncio
+async def test_incomplete_reasoning_only_response_reports_details_and_saves_raw_payload(
+    tmp_path: Path,
+) -> None:
+    """When reasoning exhausts max_output_tokens with no message item, surface reason + dump JSON."""
+    incomplete_payload = {
+        "id": "resp_incomplete_1",
+        "status": "incomplete",
+        "incomplete_details": {"reason": "max_output_tokens"},
+        "usage": {
+            "input_tokens": 2500,
+            "output_tokens": 4096,
+            "output_tokens_details": {"reasoning_tokens": 4096},
+        },
+        "output": [
+            {
+                "id": "rs_1",
+                "type": "reasoning",
+                "content": [{"type": "reasoning_text", "text": "Long chain of thought..."}],
+            }
+        ],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=incomplete_payload)
+
+    job_dir = tmp_path / "job-incomplete"
+    job_dir.mkdir()
+    (job_dir / "final_report.md").write_text("# Report\n\nSome findings.\n", encoding="utf-8")
+
+    plugin = ReviewAgentPlugin(
+        config={
+            "model": "deepseek-flash",
+            "api_format": "openai_responses",
+            "base_url": "https://api.example.test",
+            "max_output_tokens": 4096,
+        },
+        http_transport=httpx.MockTransport(handler),
+    )
+    ctx = build_job_context("job-incomplete", job_dir, research_question="Q")
+
+    with pytest.raises(ValueError, match=r"status=incomplete.*max_output_tokens"):
+        await plugin.run("after_report", ctx)
+
+    raw_payload_path = job_dir / "stages" / "review_agent" / "round_0" / "raw_payload.json"
+    assert raw_payload_path.is_file()
+    saved = json.loads(raw_payload_path.read_text(encoding="utf-8"))
+    assert saved["id"] == "resp_incomplete_1"
+    assert saved["incomplete_details"] == {"reason": "max_output_tokens"}
+
+
+def test_extract_response_text_handles_string_message_content_and_top_level_output_text() -> None:
+    verdict_json = json.dumps(_sample_pass_verdict_dict())
+
+    # OpenAI-compatible proxy returning string message content
+    payload_str = {"output": [{"type": "message", "role": "assistant", "content": verdict_json}]}
+    assert _extract_response_text("openai_responses", payload_str) == verdict_json
+
+    # Compat payload with top-level output_text item inside output[]
+    payload_item = {"output": [{"type": "output_text", "text": verdict_json}]}
+    assert _extract_response_text("openai_responses", payload_item) == verdict_json

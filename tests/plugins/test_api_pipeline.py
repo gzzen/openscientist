@@ -13,7 +13,8 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.api.auth import get_current_user_from_api_key
 from openscientist.api.endpoints import job_pipeline, jobs
@@ -529,3 +530,41 @@ async def test_stages_and_artifacts_endpoints_serve_manifests_and_enforce_securi
         assert (
             await client.get(f"/api/v1/jobs/{job.id}/artifacts/data/upload.csv")
         ).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_fetch_job_status_uses_app_role_and_enforces_rls(
+    test_engine: AsyncEngine,
+) -> None:
+    """SSE status polling must switch to openscientist_app and enforce RLS."""
+    async with AsyncSession(test_engine, expire_on_commit=False) as session:
+        owner = User(
+            email=f"sse-owner-{uuid.uuid4().hex[:10]}@example.com",
+            name="SSE Owner",
+            is_approved=True,
+        )
+        stranger = User(
+            email=f"sse-stranger-{uuid.uuid4().hex[:10]}@example.com",
+            name="SSE Stranger",
+            is_approved=True,
+        )
+        session.add_all([owner, stranger])
+        await session.flush()
+        job = Job(
+            owner_id=owner.id,
+            research_question="SSE RLS status poll test",
+            status="running",
+        )
+        session.add(job)
+        await session.commit()
+
+    try:
+        assert await job_pipeline._fetch_job_status(job.id, owner.id) == "running"
+        assert await job_pipeline._fetch_job_status(job.id, stranger.id) is None
+    finally:
+        async with test_engine.begin() as conn:
+            await conn.execute(text("DELETE FROM jobs WHERE id = :id"), {"id": job.id})
+            await conn.execute(
+                text("DELETE FROM users WHERE id = ANY(:ids)"),
+                {"ids": [owner.id, stranger.id]},
+            )

@@ -20,8 +20,7 @@ from openscientist.api.auth import get_current_user_from_api_key
 from openscientist.api.endpoints.jobs import _get_jobs_dir, get_job_by_id
 from openscientist.artifact_packager import MAX_ARTIFACT_FILE_SIZE_BYTES, artifact_file
 from openscientist.database.models import Job, User
-from openscientist.database.rls import set_current_user
-from openscientist.database.session import async_session_local, get_session
+from openscientist.database.session import get_session, thread_safe_user_session
 from openscientist.job.types import JobStatus
 from openscientist.job_files import (
     job_file_exists,
@@ -123,8 +122,7 @@ def _format_sse_event(record: EventRecord) -> str:
 
 async def _fetch_job_status(job_uuid: UUID, user_id: UUID) -> str | None:
     try:
-        async with async_session_local() as poll_session:
-            await set_current_user(poll_session, user_id)
+        async with thread_safe_user_session(user_id) as poll_session:
             value = await poll_session.scalar(select(Job.status).where(Job.id == job_uuid))
             return str(value) if value is not None else None
     except Exception as exc:

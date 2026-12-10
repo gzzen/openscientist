@@ -35,12 +35,12 @@ logger = logging.getLogger(__name__)
 ApiFormat = Literal["auto", "anthropic_messages", "openai_responses", "openai_chat"]
 ResolvedApiFormat = Literal["anthropic_messages", "openai_responses", "openai_chat"]
 RubricLevel = Literal["strict", "standard"]
+ReasoningEffort = Literal["low", "medium", "high", "max"]
 
 ReviewEvaluator = Callable[[str, str], Awaitable[str]]
 
 _LLM_PROXY_URL_ENV = "OPENSCIENTIST_LLM_PROXY_URL"
 _ANTHROPIC_VERSION = "2023-06-01"
-_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
 _SAFE_STEM_RE = re.compile(r"[^a-z0-9_-]+")
 
 _DEFAULT_MODELS: dict[str, str] = {
@@ -66,7 +66,8 @@ class ReviewAgentConfig(BaseModel):
     max_knowledge_chars: int = Field(default=20_000, ge=1000)
     max_log_chars: int = Field(default=12_000, ge=500)
     temperature: float | None = Field(default=0.1, ge=0.0, le=2.0)
-    max_output_tokens: int = Field(default=4096, ge=256)
+    max_output_tokens: int = Field(default=16_384, ge=256)
+    reasoning_effort: ReasoningEffort | None = None
     request_timeout_seconds: float = Field(default=120.0, gt=0)
     api_format: ApiFormat = "auto"
     base_url: str | None = None
@@ -388,30 +389,57 @@ def _build_user_prompt(ctx: JobContext, inputs: _ReviewInputs) -> str:
     return "\n\n".join(sections)
 
 
-def _extract_json_object(raw_text: str) -> str:
-    stripped = raw_text.strip()
-    if stripped.startswith("{") and stripped.endswith("}"):
-        return stripped
-    fenced = _FENCED_JSON_RE.search(stripped)
-    if fenced:
-        return fenced.group(1).strip()
-    start = stripped.find("{")
-    end = stripped.rfind("}")
-    if start != -1 and end > start:
-        return stripped[start : end + 1]
-    raise ValueError("reviewer response did not contain a JSON object")
+def _iter_json_candidates(raw_text: str) -> list[dict[str, Any]]:
+    """Extract all top-level JSON objects embedded in ``raw_text`` via ``raw_decode``.
+
+    Handles bare JSON, markdown-fenced JSON (even when ``content_markdown``
+    contains nested code fences), and surrounding prose containing ``{braces}``.
+    """
+    decoder = json.JSONDecoder()
+    candidates: list[dict[str, Any]] = []
+    pos = 0
+    length = len(raw_text)
+    while pos < length:
+        brace = raw_text.find("{", pos)
+        if brace == -1:
+            break
+        try:
+            obj, end = decoder.raw_decode(raw_text, brace)
+        except json.JSONDecodeError:
+            pos = brace + 1
+            continue
+        if isinstance(obj, dict):
+            candidates.append(obj)
+        pos = end
+    return candidates
 
 
 def _parse_review_verdict(raw_text: str) -> ReviewVerdict:
-    payload_str = _extract_json_object(raw_text)
-    try:
-        payload = json.loads(payload_str)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"reviewer returned invalid JSON: {exc}") from exc
-    try:
-        return ReviewVerdict.model_validate(payload)
-    except ValidationError as exc:
-        raise ValueError(f"reviewer JSON did not match ReviewVerdict schema: {exc}") from exc
+    candidates = _iter_json_candidates(raw_text)
+    if not candidates:
+        stripped = raw_text.strip()
+        if "{" not in stripped:
+            raise ValueError("reviewer response did not contain a JSON object")
+        start = stripped.find("{")
+        end = stripped.rfind("}")
+        snippet = stripped[start : end + 1] if end > start else stripped[start:]
+        try:
+            json.loads(snippet)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"reviewer returned invalid JSON: {exc}") from exc
+        raise ValueError("reviewer response did not contain a JSON object")
+
+    last_validation_error: ValidationError | None = None
+    # Prefer the last valid ReviewVerdict object if earlier JSON snippets appeared in prose.
+    for payload in reversed(candidates):
+        try:
+            return ReviewVerdict.model_validate(payload)
+        except ValidationError as exc:
+            last_validation_error = exc
+
+    raise ValueError(
+        f"reviewer JSON did not match ReviewVerdict schema: {last_validation_error}"
+    ) from last_validation_error
 
 
 def _sanitize_review_filename(raw_name: str, *, fallback_index: int, used: set[str]) -> str:
@@ -592,6 +620,44 @@ def _resolve_llm_endpoint(config: ReviewAgentConfig) -> _ResolvedEndpoint:
     )
 
 
+def _responses_payload_diagnostics(payload: Mapping[str, Any]) -> str:
+    parts: list[str] = []
+    status = payload.get("status")
+    if isinstance(status, str) and status:
+        parts.append(f"status={status}")
+    incomplete = payload.get("incomplete_details")
+    reason: str | None = None
+    if isinstance(incomplete, Mapping):
+        raw_reason = incomplete.get("reason")
+        if isinstance(raw_reason, str) and raw_reason:
+            reason = raw_reason
+            parts.append(f"reason={reason}")
+    output = payload.get("output")
+    if isinstance(output, list):
+        item_types = [
+            str(item.get("type"))
+            for item in output
+            if isinstance(item, Mapping) and item.get("type") is not None
+        ]
+        parts.append(f"output_types={item_types}")
+    usage = payload.get("usage")
+    if isinstance(usage, Mapping):
+        out_tokens = usage.get("output_tokens")
+        if out_tokens is not None:
+            parts.append(f"output_tokens={out_tokens}")
+        details = usage.get("output_tokens_details")
+        if isinstance(details, Mapping) and details.get("reasoning_tokens") is not None:
+            parts.append(f"reasoning_tokens={details['reasoning_tokens']}")
+    if not parts:
+        return ""
+    hint = (
+        "; increase review_agent max_output_tokens or lower reasoning_effort"
+        if reason == "max_output_tokens"
+        else ""
+    )
+    return f" ({', '.join(parts)}{hint})"
+
+
 def _extract_response_text(api_format: ResolvedApiFormat, payload: Mapping[str, Any]) -> str:
     if api_format == "anthropic_messages":
         blocks = payload.get("content")
@@ -611,21 +677,45 @@ def _extract_response_text(api_format: ResolvedApiFormat, payload: Mapping[str, 
             return top_text
         output = payload.get("output")
         if isinstance(output, list):
-            response_texts: list[str] = []
+            message_texts: list[str] = []
+            fallback_texts: list[str] = []
             for item in output:
                 if not isinstance(item, Mapping):
                     continue
+                item_type = item.get("type")
+                if item_type == "reasoning":
+                    continue
+                if item_type == "output_text" and isinstance(item.get("text"), str):
+                    message_texts.append(str(item["text"]))
+                    continue
                 content = item.get("content")
+                if isinstance(content, str) and content.strip():
+                    if item_type == "message":
+                        message_texts.append(content)
+                    else:
+                        fallback_texts.append(content)
+                    continue
                 if not isinstance(content, list):
                     continue
                 for part in content:
-                    if isinstance(part, Mapping):
-                        part_text = part.get("text")
-                        if isinstance(part_text, str):
-                            response_texts.append(part_text)
-            if response_texts:
-                return "\n".join(response_texts)
-        raise ValueError("OpenAI Responses payload contained no text output")
+                    if not isinstance(part, Mapping):
+                        continue
+                    part_type = part.get("type")
+                    if part_type == "reasoning_text":
+                        continue
+                    part_text = part.get("text")
+                    if isinstance(part_text, str):
+                        if item_type == "message" or part_type == "output_text":
+                            message_texts.append(part_text)
+                        else:
+                            fallback_texts.append(part_text)
+            if message_texts:
+                return "\n".join(message_texts)
+            if fallback_texts:
+                return "\n".join(fallback_texts)
+        raise ValueError(
+            f"OpenAI Responses payload contained no text output{_responses_payload_diagnostics(payload)}"
+        )
 
     choices = payload.get("choices")
     if isinstance(choices, list) and choices:
@@ -646,6 +736,7 @@ async def _call_llm(
     user_prompt: str,
     config: ReviewAgentConfig,
     transport: httpx.AsyncBaseTransport | None = None,
+    debug_dir: Path | None = None,
 ) -> str:
     body: dict[str, Any]
     if endpoint.api_format == "anthropic_messages":
@@ -666,6 +757,8 @@ async def _call_llm(
         }
         if config.temperature is not None:
             body["temperature"] = config.temperature
+        if config.reasoning_effort is not None:
+            body["reasoning"] = {"effort": config.reasoning_effort}
     else:
         body = {
             "model": endpoint.model,
@@ -693,7 +786,19 @@ async def _call_llm(
     data = response.json()
     if not isinstance(data, Mapping):
         raise ValueError(f"expected JSON object from {endpoint.url}, got {type(data).__name__}")
-    return _extract_response_text(endpoint.api_format, data)
+    try:
+        return _extract_response_text(endpoint.api_format, data)
+    except ValueError:
+        if debug_dir is not None:
+            _atomic_write_bytes(
+                debug_dir / "raw_payload.json",
+                json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8", errors="replace"),
+            )
+            logger.warning(
+                "review_agent payload contained no usable text (saved raw_payload.json in %s)",
+                debug_dir,
+            )
+        raise
 
 
 class ReviewAgentPlugin:
@@ -751,9 +856,21 @@ class ReviewAgentPlugin:
                 user_prompt=user_prompt,
                 config=self._config,
                 transport=self._http_transport,
+                debug_dir=stage_dir,
             )
 
-        verdict = _parse_review_verdict(raw_response)
+        try:
+            verdict = _parse_review_verdict(raw_response)
+        except ValueError:
+            _atomic_write_bytes(
+                stage_dir / "raw_response.txt",
+                raw_response.encode("utf-8", errors="replace"),
+            )
+            logger.warning(
+                "review_agent response failed JSON parsing (saved raw_response.txt; preview: %.300s)",
+                raw_response,
+            )
+            raise
 
         documents = list(verdict.reviews)
         if not documents:
