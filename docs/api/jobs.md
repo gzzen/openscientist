@@ -184,3 +184,183 @@ curl -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
 ```
 
 For fetching individual files (e.g. a single review `.md` file or `report_v0.md`), see [`GET /api/v1/jobs/{job_id}/artifacts/{rel_path}`](pipeline.md#get-single-artifact-file).
+
+---
+
+## Get Job Knowledge State
+
+`GET /api/v1/jobs/{job_id}/knowledge`
+
+Returns the structured discovery data shown in the web UI's iteration cards: per-iteration summaries, hypotheses, findings (with validated citations), retrieved literature, literature search queries, visualizations (with downloadable `artifact_url`s), feedback history, and per-iteration `action_counts`.
+
+| Query parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `iteration` | integer (`>= 1`) | *(all)* | Filter all collections to a single iteration |
+| `include_actions` | boolean | `false` | Embed analysis log actions directly in the response |
+| `actions_limit` | integer (`1..500`) | `200` | Max actions embedded when `include_actions=true` |
+| `output_chars` | integer (`0..50000`) | `2000` | Max characters per action output when `include_actions=true` (`0` omits output) |
+
+```bash
+curl -sS -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  "$OPENSCIENTIST_URL/jobs/$JOB_ID/knowledge" | jq
+```
+
+Filter to a single iteration with embedded actions:
+
+```bash
+curl -sS -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  "$OPENSCIENTIST_URL/jobs/$JOB_ID/knowledge?iteration=1&include_actions=true" | jq
+```
+
+Example response (`200 OK`):
+
+```json
+{
+  "job_id": "7eae15c9-30f7-44b5-98f2-e95d340eac94",
+  "status": "completed",
+  "current_iteration": 2,
+  "max_iterations": 2,
+  "agent_status": "Completed analysis",
+  "agent_status_updated_at": "2026-12-10T01:12:00+00:00",
+  "consensus_answer": null,
+  "data_summary": {
+    "files": ["cohort.csv"],
+    "file_type": "csv",
+    "file_size_mb": 1.25
+  },
+  "iteration_summaries": [
+    {
+      "iteration": 1,
+      "strapline": "Primary effect confirmed",
+      "summary": "Tested baseline hypothesis and confirmed primary effect.",
+      "created_at": "2026-12-10T01:05:12+00:00"
+    }
+  ],
+  "hypotheses": [
+    {
+      "id": "H001",
+      "iteration_proposed": 1,
+      "statement": "Treatment X lowers Y by >20%",
+      "status": "supported",
+      "proposed_by": "agent",
+      "tested_at_iteration": null,
+      "test_code": null,
+      "result": { "p_value": 0.002 },
+      "spawned_hypotheses": []
+    }
+  ],
+  "findings": [
+    {
+      "id": "F001",
+      "iteration_discovered": 1,
+      "title": "Significant reduction in Y",
+      "evidence": "Mean difference -24.3% (p=0.002)",
+      "supporting_hypotheses": ["H001"],
+      "literature_support": ["12345678"],
+      "plots": ["provenance/plot_iter1.png"],
+      "biological_interpretation": "",
+      "citations": [
+        {
+          "pmid": "12345678",
+          "snippet": "lowers biomarker Y in clinical cohorts",
+          "validation_status": "verified"
+        }
+      ]
+    }
+  ],
+  "literature": [
+    {
+      "id": "L001",
+      "pmid": "12345678",
+      "title": "Biomarker Y modulation by X",
+      "abstract": "Treatment X consistently lowers biomarker Y in clinical cohorts.",
+      "relevance_to": [],
+      "retrieved_at_iteration": 1,
+      "search_query": "treatment X biomarker Y"
+    }
+  ],
+  "literature_searches": [
+    {
+      "iteration": 1,
+      "timestamp": "2026-12-10T01:02:10+00:00",
+      "query": "treatment X biomarker Y",
+      "results_count": 1,
+      "description": "Searched PubMed for treatment X and biomarker Y"
+    }
+  ],
+  "visualizations": [
+    {
+      "filename": "plot_iter1.png",
+      "path": "provenance/plot_iter1.png",
+      "title": "Plot Iter1",
+      "iteration": 1,
+      "description": "Distribution of biomarker Y by arm",
+      "code": "plt.boxplot(df)",
+      "artifact_url": "/api/v1/jobs/7eae15c9-30f7-44b5-98f2-e95d340eac94/artifacts/provenance/plot_iter1.png"
+    }
+  ],
+  "feedback_history": [],
+  "action_counts": {
+    "1": { "execute_code": 3, "search_pubmed": 1 },
+    "2": { "add_hypothesis": 1, "execute_code": 2 }
+  },
+  "actions": null
+}
+```
+
+Download any visualization directly using its `artifact_url`:
+
+```bash
+curl -sS -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  "http://localhost:8080/api/v1/jobs/$JOB_ID/artifacts/provenance/plot_iter1.png" \
+  -o plot_iter1.png
+```
+
+---
+
+## List Job Actions
+
+`GET /api/v1/jobs/{job_id}/actions`
+
+Returns paginated analysis log entries (`execute_code`, `search_pubmed`, `add_hypothesis`, `update_hypothesis`, `update_knowledge_state`, etc.) in chronological order. For public jobs viewed by non-owners without a direct share, PostgreSQL RLS automatically withholds raw execution `output` (returning `null`).
+
+| Query parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `iteration` | integer (`>= 1`) | *(all)* | Filter to one iteration |
+| `action_type` | string | *(all)* | Filter by action name (e.g. `execute_code`, `search_pubmed`) |
+| `offset` | integer (`>= 0`) | `0` | Number of matching actions to skip |
+| `limit` | integer (`1..200`) | `50` | Page size |
+| `output_chars` | integer (`0..50000`) | `2000` | Max characters of `output` per action (`0` omits output) |
+
+```bash
+curl -sS -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  "$OPENSCIENTIST_URL/jobs/$JOB_ID/actions?action_type=execute_code&limit=20&offset=0" | jq
+```
+
+Example response (`200 OK`):
+
+```json
+{
+  "job_id": "7eae15c9-30f7-44b5-98f2-e95d340eac94",
+  "total": 5,
+  "offset": 0,
+  "limit": 20,
+  "actions": [
+    {
+      "iteration": 1,
+      "action": "execute_code",
+      "timestamp": "2026-12-10T01:03:05+00:00",
+      "description": "Baseline comparison",
+      "success": true,
+      "execution_time": 1.45,
+      "code": "print('iter1 analysis')",
+      "query": null,
+      "results_count": null,
+      "plots": ["provenance/plot_iter1.png"],
+      "output": "mean_diff=-24.3, p=0.002",
+      "output_truncated": false,
+      "extra": {}
+    }
+  ]
+}
+```

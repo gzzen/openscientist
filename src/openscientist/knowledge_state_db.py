@@ -598,6 +598,83 @@ async def load_iteration_analysis_log(
     ]
 
 
+async def load_job_analysis_log(
+    session: AsyncSession,
+    job_uuid: UUID,
+    *,
+    output_chars: int,
+    iteration: int | None = None,
+    action_type: str | None = None,
+    offset: int = 0,
+    limit: int | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Job analysis log rows in knowledge state format, oldest first, plus total count.
+
+    When ``output_chars > 0``, each output is cut to ``output_chars + 1`` characters so
+    callers can distinguish truncated outputs from complete ones. When ``output_chars == 0``,
+    ``analysis_log_outputs`` is not joined and output is omitted.
+    """
+    filters: list[Any] = [AnalysisLog.job_id == job_uuid]
+    if iteration is not None:
+        filters.append(AnalysisLog.iteration == iteration)
+    if action_type is not None:
+        filters.append(AnalysisLog.action_type == action_type)
+
+    total = int(
+        (
+            await session.execute(select(func.count()).select_from(AnalysisLog).where(*filters))
+        ).scalar_one()
+    )
+
+    if output_chars > 0:
+        output_col = func.left(AnalysisLogOutput.output, output_chars + 1).label("output")
+        query = (
+            select(
+                AnalysisLog.iteration,
+                AnalysisLog.action_type,
+                AnalysisLog.created_at,
+                AnalysisLog.description,
+                AnalysisLog.success,
+                AnalysisLog.duration_seconds,
+                AnalysisLog.input_data,
+                output_col,
+            )
+            .outerjoin(AnalysisLogOutput, AnalysisLogOutput.analysis_log_id == AnalysisLog.id)
+            .where(*filters)
+        )
+    else:
+        query = select(
+            AnalysisLog.iteration,
+            AnalysisLog.action_type,
+            AnalysisLog.created_at,
+            AnalysisLog.description,
+            AnalysisLog.success,
+            AnalysisLog.duration_seconds,
+            AnalysisLog.input_data,
+        ).where(*filters)
+
+    query = (
+        query.order_by(AnalysisLog.iteration, AnalysisLog.created_at, AnalysisLog.id)
+        .offset(offset)
+        .limit(limit)
+    )
+    result = await session.execute(query)
+    entries = [
+        _serialized_log_entry(
+            row.iteration,
+            row.action_type,
+            row.created_at,
+            row.description,
+            row.success,
+            row.duration_seconds,
+            row.input_data,
+            row.output if output_chars > 0 else None,
+        )
+        for row in result.all()
+    ]
+    return entries, total
+
+
 async def load_iteration_summaries(
     session: AsyncSession, job_uuid: UUID, ks: KnowledgeState
 ) -> None:
