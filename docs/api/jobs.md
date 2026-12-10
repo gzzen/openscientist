@@ -364,3 +364,67 @@ Example response (`200 OK`):
   ]
 }
 ```
+
+---
+
+## Submit Co-Investigation Feedback
+
+`POST /api/v1/jobs/{job_id}/feedback`
+
+Responds to a `coinvestigate` job currently paused in `awaiting_feedback`. Requires ownership or an `edit` share (`403` for read-only/public viewers, `404` for private jobs you cannot access, `409` if the job is not `awaiting_feedback`).
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `action` | `"continue"` \| `"finish"` | `"continue"` | `"continue"` resumes discovery for another iteration; `"finish"` stops discovery and starts final report generation |
+| `feedback` | string (max 10,000 chars) | `""` | Optional guidance injected into the next iteration (`continue`) or into the final report prompt (`finish`) |
+| `extra_iterations` | integer (`1..20`) \| `null` | `null` | Optional number of iterations to extend `max_iterations` by when continuing (clamped to the administrator `max_iterations` cap) |
+
+### Continue with guidance (auto-extends `max_iterations` when at the current horizon)
+
+```bash
+curl -sS -X POST "$OPENSCIENTIST_URL/jobs/$JOB_ID/feedback" \
+  -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "action": "continue",
+    "feedback": "Great finding — next, stratify by age > 60 and check confounders."
+  }' | jq
+```
+
+Response (`200 OK`):
+
+```json
+{
+  "job_id": "7eae15c9-30f7-44b5-98f2-e95d340eac94",
+  "status": "running",
+  "iteration": 1,
+  "action": "continue",
+  "max_iterations": 2,
+  "feedback_recorded": true
+}
+```
+
+### Finish early (or after the final iteration) and generate the final report
+
+```bash
+curl -sS -X POST "$OPENSCIENTIST_URL/jobs/$JOB_ID/feedback" \
+  -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "action": "finish",
+    "feedback": "Emphasize H1 and include a limitations table in the final report."
+  }' | jq
+```
+
+Response (`200 OK`):
+
+```json
+{
+  "job_id": "7eae15c9-30f7-44b5-98f2-e95d340eac94",
+  "status": "generating_report",
+  "iteration": 2,
+  "action": "finish",
+  "max_iterations": 2,
+  "feedback_recorded": true
+}
+```

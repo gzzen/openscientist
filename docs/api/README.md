@@ -41,7 +41,7 @@ curl "$OPENSCIENTIST_URL/health"
 
 | Area | Doc | Endpoints |
 | --- | --- | --- |
-| **Jobs** | [jobs.md](jobs.md) | `POST /jobs`, `GET /jobs`, `GET /jobs/{id}`, `GET /jobs/{id}/status`, `GET /jobs/{id}/knowledge`, `GET /jobs/{id}/actions`, `POST /jobs/{id}/cancel`, `PUT /jobs/{id}/visibility`, `GET /jobs/{id}/report`, `GET /jobs/{id}/artifacts` |
+| **Jobs** | [jobs.md](jobs.md) | `POST /jobs`, `GET /jobs`, `GET /jobs/{id}`, `GET /jobs/{id}/status`, `GET /jobs/{id}/knowledge`, `GET /jobs/{id}/actions`, `POST /jobs/{id}/feedback`, `POST /jobs/{id}/cancel`, `PUT /jobs/{id}/visibility`, `GET /jobs/{id}/report`, `GET /jobs/{id}/artifacts` |
 | **Lifecycle Pipeline & SSE** *(new)* | [pipeline.md](pipeline.md) | `POST /jobs` (`pipeline_profile` / `pipeline_config`), `GET /jobs/{id}/events`, `GET /jobs/{id}/stages`, `GET /jobs/{id}/artifacts/{rel_path}` |
 | **API Keys, Shares & Skills** | [keys-shares-skills.md](keys-shares-skills.md) | `/keys/*`, `/shares/*`, `/skills/*` |
 
@@ -82,5 +82,6 @@ diff -u report_v0.md report_v1.md
 | `401` | Missing, malformed, or revoked Bearer API key |
 | `403` | Authenticated user lacks permission (e.g. account pending approval, non-owner attempting cancel/share) |
 | `404` | Resource not found, access denied by RLS, or disallowed/symlinked artifact path |
+| `409` | Job state conflict (e.g. submitting feedback when the job is not `awaiting_feedback`) |
 | `413` | Uploaded file or request exceeds size or file-count limits |
 | `422` | JSON/form schema validation error |

@@ -30,10 +30,13 @@ from openscientist.exec_broker_client import ask_budget
 from openscientist.job.types import FailedPhase
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.orchestrator.iteration import (
+    FEEDBACK_TIMEOUT_SECONDS,
     FeedbackWaitResult,
+    _get_job_max_iterations,
     _get_job_status,
     build_initial_prompt,
     build_iteration_prompt,
+    ensure_ks_iteration,
     increment_ks_iteration,
     update_job_status,
     wait_for_feedback_or_timeout,
@@ -48,7 +51,7 @@ from openscientist.orchestrator.revision import (
     notify_iteration_completed,
     run_post_report_revision_loop,
 )
-from openscientist.plugins import PluginRunner, build_job_context
+from openscientist.plugins import PluginRunner, StageResult, build_job_context
 from openscientist.providers.base import Provider
 from openscientist.settings import get_settings
 from openscientist.transcript import TranscriptEntry, save_transcript
@@ -192,24 +195,148 @@ async def _check_turn_outcome(result: IterationResult, iteration: int, job_id: s
         logger.info("Iteration %d completed (tool_calls=%d)", iteration, result.tool_calls)
 
 
+def _build_awaiting_feedback_payload(
+    *,
+    iteration: int,
+    max_iterations: int,
+    iteration_stages: list[StageResult] | None,
+    timeout_seconds: int,
+    on_feedback_timeout: str,
+) -> dict[str, Any]:
+    """Assemble structured metadata for the ``awaiting_feedback`` SSE event."""
+    summary_stage: StageResult | None = None
+    for stage in iteration_stages or []:
+        if stage.plugin_name == "iteration_summary" or any(
+            a.kind == "iteration_summary" for a in stage.artifacts
+        ):
+            summary_stage = stage
+            break
+
+    summary_artifact: str | None = None
+    visualizations: list[str] = []
+    ready_to_conclude = False
+    completion_confidence: str | None = None
+    completion_reason = ""
+    suggested_next_steps: list[str] = []
+    summary_text = ""
+
+    if summary_stage is not None:
+        summary_text = summary_stage.summary
+        for artifact in summary_stage.artifacts:
+            if artifact.kind == "iteration_summary" and summary_artifact is None:
+                summary_artifact = artifact.path
+            elif artifact.kind == "plot":
+                visualizations.append(artifact.path)
+        meta = summary_stage.metadata
+        ready_to_conclude = bool(meta.get("ready_to_conclude", False))
+        raw_conf = meta.get("completion_confidence")
+        if isinstance(raw_conf, str):
+            completion_confidence = raw_conf
+        raw_reason = meta.get("completion_reason")
+        if isinstance(raw_reason, str):
+            completion_reason = raw_reason
+        raw_steps = meta.get("suggested_next_steps")
+        if isinstance(raw_steps, list):
+            suggested_next_steps = [str(s) for s in raw_steps]
+
+    return {
+        "iteration": iteration,
+        "max_iterations": max_iterations,
+        "summary": summary_text,
+        "summary_artifact": summary_artifact,
+        "visualizations": visualizations,
+        "ready_to_conclude": ready_to_conclude,
+        "completion_confidence": completion_confidence,
+        "completion_reason": completion_reason,
+        "suggested_next_steps": suggested_next_steps,
+        "timeout_seconds": timeout_seconds,
+        "on_feedback_timeout": on_feedback_timeout,
+    }
+
+
 async def _wait_for_coinvestigate_feedback(
     job_dir: Path,
     investigation_mode: str,
     current_iteration: int,
     max_iterations: int,
+    *,
+    allow_pause_at_max: bool = False,
+    plugin_runner: PluginRunner | None = None,
+    iteration_stages: list[StageResult] | None = None,
 ) -> FeedbackWaitResult | None:
     """Pause for user feedback between iterations in co-investigation mode."""
-    if investigation_mode != "coinvestigate" or current_iteration >= max_iterations:
+    if investigation_mode != "coinvestigate":
+        return None
+    if not allow_pause_at_max and current_iteration >= max_iterations:
         return None
     if not await update_job_status(job_dir, "awaiting_feedback", allowed_from=("running",)):
         raise _DiscoveryCancelledError(f"Job {job_dir.name} is no longer running")
-    wait_result = await wait_for_feedback_or_timeout(job_dir)
-    if wait_result["outcome"] != "cancelled" and not await update_job_status(
-        job_dir, "running", allowed_from=("awaiting_feedback",)
-    ):
-        # The feedback panel resumed the job first, or the job ended while it waited.
+
+    timeout_seconds = (
+        int(getattr(plugin_runner.settings, "feedback_timeout_seconds", FEEDBACK_TIMEOUT_SECONDS))
+        if plugin_runner is not None
+        else FEEDBACK_TIMEOUT_SECONDS
+    )
+    on_timeout = (
+        str(getattr(plugin_runner.settings, "on_feedback_timeout", "continue"))
+        if plugin_runner is not None
+        else "continue"
+    )
+
+    if plugin_runner is not None:
+        plugin_runner.emit_safe(
+            "awaiting_feedback",
+            revision_round=0,
+            data=_build_awaiting_feedback_payload(
+                iteration=current_iteration,
+                max_iterations=max_iterations,
+                iteration_stages=iteration_stages,
+                timeout_seconds=timeout_seconds,
+                on_feedback_timeout=on_timeout,
+            ),
+        )
+
+    wait_result = await wait_for_feedback_or_timeout(
+        job_dir,
+        timeout_seconds=timeout_seconds,
+        completed_iteration=current_iteration,
+    )
+
+    effective_result = wait_result
+    if wait_result["outcome"] == "timeout":
+        if on_timeout == "finish":
+            effective_result = {"outcome": "finish", "feedback_text": None}
+        elif on_timeout == "cancel":
+            effective_result = {"outcome": "cancelled", "feedback_text": None}
+
+    if plugin_runner is not None:
+        plugin_runner.emit_safe(
+            "feedback_received",
+            revision_round=0,
+            data={
+                "iteration": current_iteration,
+                "outcome": effective_result["outcome"],
+                "raw_outcome": wait_result["outcome"],
+                "has_feedback": bool(effective_result.get("feedback_text")),
+            },
+        )
+
+    outcome = effective_result["outcome"]
+    if outcome == "cancelled":
+        return effective_result
+    if outcome == "finish":
+        if not await update_job_status(
+            job_dir,
+            "generating_report",
+            allowed_from=("awaiting_feedback", "generating_report", "running"),
+        ):
+            raise _DiscoveryCancelledError(f"Job {job_dir.name} ended while finishing")
+        return effective_result
+
+    if not await update_job_status(job_dir, "running", allowed_from=("awaiting_feedback",)):
+        # The feedback panel/API resumed the job first, or the job ended while it waited.
         await _assert_job_running(job_dir.name)
-    return wait_result
+    return effective_result
 
 
 async def _assert_job_not_cancelled(job_id: str) -> None:
@@ -234,8 +361,12 @@ async def _run_primary_discovery_loop(
     provenance_dir: Path,
     log_file: Path,
     plugin_runner: PluginRunner | None = None,
-) -> None:
-    """Run initial and iterative discovery phases before report generation."""
+) -> str | None:
+    """Run initial and iterative discovery phases before report generation.
+
+    Returns optional closing feedback provided when the scientist concludes
+    a co-investigation run early (or ``None``).
+    """
     job_id = runtime["job_id"]
     max_iterations = runtime["max_iterations"]
     data_files = runtime["data_files"]
@@ -249,6 +380,7 @@ async def _run_primary_discovery_loop(
         ks,
         description=runtime.get("description"),
         tool_prefix=executor.prompt_fragments().mcp_tool_prefix,
+        investigation_mode=investigation_mode,
     )
 
     logger.info("Iteration 1/%d: Starting session", max_iterations)
@@ -265,7 +397,7 @@ async def _run_primary_discovery_loop(
         result=result,
         overwrite_log=True,
     )
-    await notify_iteration_completed(
+    iteration_stages = await notify_iteration_completed(
         plugin_runner,
         job_id=job_id,
         job_dir=job_dir,
@@ -283,9 +415,16 @@ async def _run_primary_discovery_loop(
         investigation_mode,
         current_iteration=1,
         max_iterations=max_iterations,
+        allow_pause_at_max=(investigation_mode == "coinvestigate"),
+        plugin_runner=plugin_runner,
+        iteration_stages=iteration_stages,
     )
     if pending_feedback_result and pending_feedback_result["outcome"] == "cancelled":
         raise _DiscoveryCancelledError(f"Job {job_id} was cancelled")
+    if pending_feedback_result and pending_feedback_result["outcome"] == "finish":
+        logger.info("Discovery loop concluded by scientist after iteration 1")
+        return pending_feedback_result.get("feedback_text")
+
     pending_feedback = (
         pending_feedback_result["feedback_text"]
         if pending_feedback_result and pending_feedback_result["outcome"] == "feedback"
@@ -293,9 +432,19 @@ async def _run_primary_discovery_loop(
     )
     reset_interval = 5
 
-    for iteration in range(2, max_iterations + 1):
+    iteration = 1
+    while True:
+        if investigation_mode == "coinvestigate":
+            refreshed_max = await _get_job_max_iterations(job_id)
+            if refreshed_max is not None:
+                max_iterations = refreshed_max
+        if iteration >= max_iterations:
+            break
+
+        iteration += 1
         await _assert_job_not_cancelled(job_id)
         await _check_budget_before_iteration(job_id)
+        await ensure_ks_iteration(job_id, iteration)
         ks = await KnowledgeState.load_from_database(job_id)
         if pending_feedback is None:
             pending_feedback = ks.get_feedback_for_iteration(iteration)
@@ -307,6 +456,7 @@ async def _run_primary_discovery_loop(
             pending_feedback,
             description=runtime.get("description"),
             tool_prefix=executor.prompt_fragments().mcp_tool_prefix,
+            investigation_mode=investigation_mode,
         )
         pending_feedback = None
         should_reset = iteration % reset_interval == 1
@@ -326,7 +476,7 @@ async def _run_primary_discovery_loop(
             prompt=iteration_prompt,
             result=result,
         )
-        await notify_iteration_completed(
+        iteration_stages = await notify_iteration_completed(
             plugin_runner,
             job_id=job_id,
             job_dir=job_dir,
@@ -343,9 +493,15 @@ async def _run_primary_discovery_loop(
             investigation_mode,
             current_iteration=iteration,
             max_iterations=max_iterations,
+            allow_pause_at_max=(investigation_mode == "coinvestigate"),
+            plugin_runner=plugin_runner,
+            iteration_stages=iteration_stages,
         )
         if pending_feedback_result and pending_feedback_result["outcome"] == "cancelled":
             raise _DiscoveryCancelledError(f"Job {job_id} was cancelled")
+        if pending_feedback_result and pending_feedback_result["outcome"] == "finish":
+            logger.info("Discovery loop concluded by scientist after iteration %d", iteration)
+            return pending_feedback_result.get("feedback_text")
         pending_feedback = (
             pending_feedback_result["feedback_text"]
             if pending_feedback_result and pending_feedback_result["outcome"] == "feedback"
@@ -353,6 +509,7 @@ async def _run_primary_discovery_loop(
         )
 
     logger.info("Discovery loop completed")
+    return None
 
 
 async def _load_runtime_context(job_dir: Path) -> dict[str, Any]:
@@ -537,8 +694,9 @@ async def run_discovery_async(job_dir: Path) -> dict[str, Any]:
         # iterations but not the report, so the note is captured and the report
         # phase still runs.
         stop_note: str | None = None
+        closing_feedback: str | None = None
         try:
-            await _run_primary_discovery_loop(
+            closing_feedback = await _run_primary_discovery_loop(
                 executor=executor,
                 job_dir=job_dir,
                 runtime=runtime,
@@ -564,6 +722,7 @@ async def run_discovery_async(job_dir: Path) -> dict[str, Any]:
             job_dir=job_dir,
             research_question=runtime["research_question"],
             description=runtime.get("description"),
+            closing_feedback=closing_feedback,
         )
         report_outcome = await _explained(job_id, report_outcome)
         if report_outcome.success:

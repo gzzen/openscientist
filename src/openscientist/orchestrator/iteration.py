@@ -16,6 +16,7 @@ from uuid import UUID
 
 from sqlalchemy import select
 
+from openscientist.database.models.feedback_history import FeedbackHistory
 from openscientist.database.models.job import Job as JobModel
 from openscientist.database.retry import CONTAINER_DB_RETRY_SECONDS, retry_async
 from openscientist.database.session import SessionOpener, async_session_local
@@ -27,6 +28,7 @@ from openscientist.prompts.common import WRITING_STYLE, namespace_tool_mentions
 logger = logging.getLogger(__name__)
 
 FEEDBACK_TIMEOUT_SECONDS = 15 * 60  # 15 minutes
+FEEDBACK_POLL_INTERVAL_SECONDS = 2.0
 
 # Budgeting the report prompt against the model's context window. We reserve
 # tokens for the system prompt, tool definitions, the model's own output, and
@@ -65,7 +67,7 @@ def _format_job_description_section(description: str | None) -> str:
 class FeedbackWaitResult(TypedDict):
     """Outcome for co-investigate feedback waiting."""
 
-    outcome: Literal["feedback", "timeout", "continued", "cancelled"]
+    outcome: Literal["feedback", "timeout", "continued", "finish", "cancelled"]
     feedback_text: str | None
 
 
@@ -77,6 +79,7 @@ def build_initial_prompt(
     description: str | None = None,
     *,
     tool_prefix: str,
+    investigation_mode: str = "autonomous",
 ) -> str:
     """Build the prompt for iteration 1.
 
@@ -117,12 +120,28 @@ Start now.""",
         tool_prefix,
     )
 
+    if investigation_mode == "coinvestigate":
+        iteration_line = (
+            "You are on iteration 1 (co-investigation mode: the scientist reviews your summary "
+            "after each iteration and decides whether to continue with feedback or conclude)."
+        )
+        coinvestigate_note = (
+            "\n\nCo-investigation guidance:\n"
+            "- When analyzing data, generate at least one clear visualization via `execute_code` "
+            "so the scientist can visually inspect your findings.\n"
+            "- In `save_iteration_summary`, state clearly if you believe the research question is "
+            "sufficiently answered or what key follow-up you recommend next."
+        )
+        instructions = instructions + namespace_tool_mentions(coinvestigate_note, tool_prefix)
+    else:
+        iteration_line = f"You are on iteration 1 of {max_iterations}."
+
     return f"""Begin autonomous discovery for this research question:
 
 {research_question}
 {description_context}
 
-You are on iteration 1 of {max_iterations}.
+{iteration_line}
 
 {data_context}
 
@@ -138,6 +157,7 @@ def build_iteration_prompt(
     description: str | None = None,
     *,
     tool_prefix: str,
+    investigation_mode: str = "autonomous",
 ) -> str:
     """Build the prompt for iterations 2-N.
 
@@ -168,7 +188,18 @@ If you announce an action (for example "Performing pathway enrichment"), perform
 tool before the turn ends, not just describe it.""",
         tool_prefix,
     )
-    return f"""# Iteration {iteration} of {max_iterations}
+    if investigation_mode == "coinvestigate":
+        header = (
+            f"# Iteration {iteration} (Co-Investigation Mode)\n"
+            "The scientist reviews your summary after each iteration and decides whether to "
+            "continue or conclude. Produce clear visualizations when analyzing data, and note "
+            "in `save_iteration_summary` whether the research question is ready to conclude."
+        )
+        header = namespace_tool_mentions(header, tool_prefix)
+    else:
+        header = f"# Iteration {iteration} of {max_iterations}"
+
+    return f"""{header}
 {feedback_section}
 {description_context}
 {ks.get_summary()}
@@ -184,6 +215,7 @@ def build_report_prompt(
     *,
     job_dir: Path | None = None,
     description: str | None = None,
+    closing_feedback: str | None = None,
     file_write_tool: str = "Write",
     context_window_tokens: int,
 ) -> str:
@@ -226,12 +258,21 @@ def build_report_prompt(
         f"     - `fa-{name}`: {meaning}" for name, meaning in REPORT_ICONS.items()
     )
 
+    closing_section = ""
+    if closing_feedback and closing_feedback.strip():
+        closing_section = f"""
+## Scientist Closing Guidance
+Before concluding, the scientist provided the following instructions for the final report:
+> {closing_feedback.strip()}
+
+"""
+
     return f"""All iterations are complete. Write the final report for this research question:
 
 {research_question}
 
 {_format_job_description_section(description)}
-
+{closing_section}
 {ks.get_report_outline(budget_chars=_report_outline_budget_chars(context_window_tokens))}
 
 {figure_section}
@@ -341,6 +382,7 @@ def build_report_retry_prompt(
     *,
     job_dir: Path | None = None,
     description: str | None = None,
+    closing_feedback: str | None = None,
     file_write_tool: str = "Write",
     context_window_tokens: int,
 ) -> str:
@@ -379,6 +421,7 @@ The full task is restated below so nothing is missing. Follow it exactly.
         ks,
         job_dir=job_dir,
         description=description,
+        closing_feedback=closing_feedback,
         file_write_tool=file_write_tool,
         context_window_tokens=context_window_tokens,
     )
@@ -406,6 +449,14 @@ async def increment_ks_iteration(job_id: str) -> None:
     await ks.save_to_database(job_id)
 
 
+async def ensure_ks_iteration(job_id: str, target_iteration: int) -> None:
+    """Ensure persisted knowledge-state iteration is at least ``target_iteration``."""
+    ks = await KnowledgeState.load_from_database(job_id)
+    if int(ks.data.get("iteration", 1)) < target_iteration:
+        ks.data["iteration"] = target_iteration
+        await ks.save_to_database(job_id)
+
+
 async def _get_job_status(job_id: str) -> str | None:
     """Fetch current job status from the database, retrying a lost connection
     for :data:`CONTAINER_DB_RETRY_SECONDS`."""
@@ -420,6 +471,37 @@ async def _get_job_status(job_id: str) -> str | None:
     return await retry_async(
         read, within=CONTAINER_DB_RETRY_SECONDS, what=f"reading the status of job {job_id}"
     )
+
+
+async def _get_job_max_iterations(job_id: str) -> int | None:
+    """Fetch current ``jobs.max_iterations`` from the database."""
+
+    async def read() -> int | None:
+        async with async_session_local() as session:
+            result = await session.execute(
+                select(JobModel.max_iterations).where(JobModel.id == UUID(job_id))
+            )
+            value = result.scalar_one_or_none()
+            return int(value) if value is not None else None
+
+    return await retry_async(
+        read, within=CONTAINER_DB_RETRY_SECONDS, what=f"reading max_iterations of job {job_id}"
+    )
+
+
+async def _load_feedback_rows(job_id: str) -> list[tuple[int, str, str]]:
+    """Return ``(iteration, feedback_type, feedback_text)`` ordered oldest first."""
+    async with async_session_local() as session:
+        result = await session.execute(
+            select(
+                FeedbackHistory.iteration,
+                FeedbackHistory.feedback_type,
+                FeedbackHistory.feedback_text,
+            )
+            .where(FeedbackHistory.job_id == UUID(job_id))
+            .order_by(FeedbackHistory.created_at, FeedbackHistory.id)
+        )
+        return [(int(row[0]), str(row[1]), str(row[2])) for row in result.all()]
 
 
 def _parse_job_uuid(job_id: str) -> UUID | None:
@@ -501,7 +583,10 @@ async def update_job_status(
 
 
 async def wait_for_feedback_or_timeout(
-    job_dir: Path, timeout_seconds: int = FEEDBACK_TIMEOUT_SECONDS
+    job_dir: Path,
+    timeout_seconds: int = FEEDBACK_TIMEOUT_SECONDS,
+    *,
+    completed_iteration: int | None = None,
 ) -> FeedbackWaitResult:
     """
     Wait for scientist feedback or timeout (coinvestigate mode).
@@ -509,6 +594,7 @@ async def wait_for_feedback_or_timeout(
     Returns:
         Structured feedback wait outcome:
             - outcome="feedback" with feedback_text when scientist submits feedback
+            - outcome="finish" with optional closing feedback when scientist concludes
             - outcome="timeout" when timeout elapsed
             - outcome="cancelled" when job is cancelled
             - outcome="continued" when user resumes without feedback
@@ -518,8 +604,13 @@ async def wait_for_feedback_or_timeout(
     start_time = time.monotonic()
 
     ks = await KnowledgeState.load_from_database(job_id)
-    current_iteration = ks.data["iteration"]
-    last_feedback_count = len(ks.data.get("feedback_history", []))
+    current_iteration = int(ks.data["iteration"])
+    existing_rows = await _load_feedback_rows(job_id)
+    last_feedback_count = len(existing_rows)
+
+    matching_iters = {current_iteration}
+    if completed_iteration is not None:
+        matching_iters.add(completed_iteration)
 
     logger.info("Waiting for scientist feedback (timeout: %ds)", timeout_seconds)
 
@@ -527,24 +618,54 @@ async def wait_for_feedback_or_timeout(
         elapsed = time.monotonic() - start_time
 
         if elapsed >= timeout_seconds:
-            logger.info("Feedback timeout after %.0fs - auto-continuing", elapsed)
+            logger.info("Feedback timeout after %.0fs", elapsed)
             return {"outcome": "timeout", "feedback_text": None}
 
         status = await _get_job_status(job_id)
         if status == "cancelled":
             logger.info("Job cancelled while waiting for feedback")
             return {"outcome": "cancelled", "feedback_text": None}
+
+        rows = await _load_feedback_rows(job_id)
+        new_rows = rows[last_feedback_count:]
+
+        if status == "generating_report":
+            finish_text = next(
+                (
+                    text
+                    for _, fb_type, text in reversed(new_rows)
+                    if fb_type == "finish" and text.strip()
+                ),
+                None,
+            )
+            if finish_text is None and new_rows:
+                candidate = new_rows[-1][2].strip()
+                finish_text = candidate or None
+            logger.info("Finish signal received while waiting for feedback")
+            return {"outcome": "finish", "feedback_text": finish_text}
+
         if status == "running":
+            fb_text = next(
+                (
+                    text
+                    for _, fb_type, text in reversed(new_rows)
+                    if fb_type != "finish" and text.strip()
+                ),
+                None,
+            )
+            if fb_text is not None:
+                logger.info("Received feedback with resume signal: %s...", fb_text[:100])
+                return {"outcome": "feedback", "feedback_text": fb_text}
             logger.info("Continue signal received (no feedback)")
             return {"outcome": "continued", "feedback_text": None}
 
-        ks = await KnowledgeState.load_from_database(job_id)
-        feedback_history = ks.data.get("feedback_history", [])
+        if new_rows:
+            fb_iter, fb_type, fb_text = new_rows[-1]
+            if fb_iter in matching_iters:
+                if fb_type == "finish":
+                    logger.info("Received finish feedback row")
+                    return {"outcome": "finish", "feedback_text": fb_text.strip() or None}
+                logger.info("Received feedback: %s...", fb_text[:100])
+                return {"outcome": "feedback", "feedback_text": fb_text}
 
-        if len(feedback_history) > last_feedback_count:
-            latest = feedback_history[-1]
-            if latest.get("after_iteration") == current_iteration:
-                logger.info("Received feedback: %s...", latest["text"][:100])
-                return {"outcome": "feedback", "feedback_text": str(latest["text"])}
-
-        await asyncio.sleep(2)
+        await asyncio.sleep(FEEDBACK_POLL_INTERVAL_SECONDS)

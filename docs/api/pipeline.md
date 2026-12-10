@@ -91,6 +91,22 @@ data: {"job_id":"01933e34-...","ts":"2026-12-10T01:42:10Z","status":"running","c
 
 Clients can listen for `knowledge_updated` and refetch [`GET /api/v1/jobs/{job_id}/knowledge`](jobs.md#get-job-knowledge-state) or [`GET /api/v1/jobs/{job_id}/actions`](jobs.md#list-job-actions) only when the sections they display appear in `changed`.
 
+### Co-Investigation Pause Events (`awaiting_feedback` & `feedback_received`)
+
+When `investigation_mode = "coinvestigate"`, the orchestrator pauses after every iteration (after `after_iteration` hooks complete) and emits durable `awaiting_feedback` and `feedback_received` events on `events.jsonl` / SSE:
+
+```text
+id: 5
+event: awaiting_feedback
+data: {"seq":5,"ts":"2026-12-10T01:45:00Z","job_id":"01933e34-...","event":"awaiting_feedback","hook":null,"plugin":null,"revision_round":0,"data":{"iteration":1,"max_iterations":1,"summary":"Drug X lowers biomarker Y by 24%","summary_artifact":"stages/iteration_summary/iter_1/summary.md","visualizations":["provenance/volcano_iter1.png"],"ready_to_conclude":false,"completion_confidence":"low","completion_reason":"Confounders have not been checked yet.","suggested_next_steps":["Stratify by age group"],"timeout_seconds":900,"on_feedback_timeout":"continue"}}
+
+id: 6
+event: feedback_received
+data: {"seq":6,"ts":"2026-12-10T01:46:12Z","job_id":"01933e34-...","event":"feedback_received","hook":null,"plugin":null,"revision_round":0,"data":{"iteration":1,"outcome":"feedback","raw_outcome":"feedback","has_feedback":true}}
+```
+
+Respond to `awaiting_feedback` via [`POST /api/v1/jobs/{job_id}/feedback`](jobs.md#submit-co-investigation-feedback) with `action: "continue"` or `action: "finish"`.
+
 ---
 
 ## Get Stage Runs & Artifact Manifests
