@@ -95,7 +95,9 @@ def _parse_sse_frames(body: str) -> list[dict[str, str]]:
 # ── Profiles & TOML serialization tests ──
 
 
-@pytest.mark.parametrize("profile", ["stock", "review", "strict_review"])
+@pytest.mark.parametrize(
+    "profile", ["stock", "review", "strict_review", "interactive", "interactive_review"]
+)
 def test_builtin_profiles_round_trip_through_toml(tmp_path: Path, profile: str) -> None:
     cfg = resolve_api_pipeline_config(profile=profile)
     assert cfg is not None
@@ -707,6 +709,16 @@ def test_feedback_timeout_settings_round_trip_and_api_cap() -> None:
 
     with pytest.raises(PluginConfigError, match="feedback_timeout_seconds"):
         resolve_api_pipeline_config(overrides={"pipeline": {"feedback_timeout_seconds": 999_999}})
+
+    with pytest.raises(PluginConfigError, match="base_url"):
+        resolve_api_pipeline_config(
+            profile="interactive",
+            overrides={
+                "plugins": [
+                    {"name": "iteration_summary", "config": {"base_url": "http://169.254.169.254"}}
+                ]
+            },
+        )
 
 
 @pytest.mark.asyncio
