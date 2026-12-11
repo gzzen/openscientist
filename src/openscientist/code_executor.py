@@ -10,12 +10,16 @@ import signal
 import time
 import traceback
 from contextlib import redirect_stderr, redirect_stdout
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import matplotlib
+import matplotlib.font_manager as font_manager
+import matplotlib.text as mpl_text
 import numpy as np
 import pandas as pd
+from matplotlib.figure import Figure
 
 matplotlib.use("Agg")  # Non-interactive backend
 import matplotlib.pyplot as plt
@@ -28,6 +32,53 @@ from openscientist.file_loader import (
     SEQUENCE_EXTENSIONS,
     STRUCTURE_EXTENSIONS,
 )
+
+# Ordered CJK fallback fonts. Debian's fonts-noto-cjk ships .ttc collections
+# whose index-0 face matplotlib registers as "Noto Sans CJK JP" (covering
+# Simplified/Traditional Chinese as well as Japanese and Korean).
+_CJK_FONT_CANDIDATES: tuple[str, ...] = (
+    "Noto Sans CJK SC",
+    "Noto Sans CJK JP",
+    "WenQuanYi Zen Hei",
+    "WenQuanYi Micro Hei",
+    "Source Han Sans SC",
+    "Source Han Sans CN",
+    "PingFang SC",
+    "Hiragino Sans GB",
+    "Microsoft YaHei",
+    "SimHei",
+    "Droid Sans Fallback",
+)
+
+
+@lru_cache(maxsize=1)
+def _detect_cjk_fallback_font() -> str | None:
+    installed = {font.name for font in font_manager.fontManager.ttflist}
+    for candidate in _CJK_FONT_CANDIDATES:
+        if candidate in installed:
+            return candidate
+    return None
+
+
+def _ensure_cjk_font_fallback(fig: Figure | None = None) -> None:
+    """Append an installed CJK font to matplotlib's glyph fallback chain."""
+    cjk_font = _detect_cjk_fallback_font()
+    if cjk_font is None:
+        return
+
+    current_family = list(matplotlib.rcParams["font.family"])
+    if cjk_font not in current_family:
+        matplotlib.rcParams["font.family"] = [*current_family, cjk_font]
+
+    if fig is not None:
+        for text in fig.findobj(mpl_text.Text):
+            fp = text.get_fontproperties()
+            family = list(fp.get_family())
+            if cjk_font not in family:
+                fp.set_family([*family, cjk_font])
+
+
+_ensure_cjk_font_fallback()
 
 # Reused from file_loader so the two file-kind classifications can't drift.
 NON_TABULAR_EXTENSIONS = (
@@ -250,6 +301,7 @@ def _install_plot_hooks(
         if not plot_path.is_absolute():
             plot_path = plots_dir / plot_path.name
 
+        _ensure_cjk_font_fallback(plt.gcf())
         result = original_savefig(str(plot_path), *args, **kwargs)
 
         metadata_path = plot_path.with_suffix(".json")
@@ -304,6 +356,7 @@ def execute_code(
     stderr_capture = io.StringIO()
 
     plots_dir.mkdir(parents=True, exist_ok=True)
+    _ensure_cjk_font_fallback()
     plot_counter = [_next_plot_number(plots_dir)]
     original_show, original_savefig = _install_plot_hooks(
         plots_dir=plots_dir,

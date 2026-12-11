@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import urllib.request
+import warnings
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -200,6 +201,52 @@ plt.show()
         assert result["success"] is True
         assert plt.show is original_show
         assert plt.savefig is original_savefig
+
+    def test_plot_chinese_text_without_missing_glyph_warnings(self, plots_dir):
+        code = """
+import matplotlib.pyplot as plt
+fig, ax = plt.subplots()
+ax.plot([-1, 0, 1], [2, 4, 6], label='处理组')
+ax.set_title('基因表达分析（对照组 vs 处理组）', fontweight='bold')
+ax.set_xlabel('时间（小时）')
+ax.set_ylabel('相对表达量')
+ax.legend()
+plt.show()
+"""
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = execute_code(code, data=None, plots_dir=plots_dir)
+
+        assert result["success"] is True
+        assert (plots_dir / "plot_1.png").exists()
+        missing_glyph_warnings = [
+            str(w.message) for w in caught if "missing from font" in str(w.message)
+        ]
+        assert missing_glyph_warnings == []
+
+    def test_plot_chinese_text_survives_seaborn_theme_reset(self, plots_dir):
+        code = """
+import matplotlib.pyplot as plt
+import seaborn as sns
+sns.set_theme(style='whitegrid')
+fig, ax = plt.subplots()
+ax.plot([1, 2, 3], [3, 2, 5], label='曲线一')
+ax.set_title('中文标题')
+ax.set_xlabel('横轴')
+ax.set_ylabel('纵轴')
+ax.legend()
+plt.show()
+"""
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = execute_code(code, data=None, plots_dir=plots_dir)
+
+        assert result["success"] is True
+        assert (plots_dir / "plot_1.png").exists()
+        missing_glyph_warnings = [
+            str(w.message) for w in caught if "missing from font" in str(w.message)
+        ]
+        assert missing_glyph_warnings == []
 
 
 class TestLoadData:

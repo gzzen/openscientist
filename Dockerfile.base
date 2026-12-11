@@ -16,6 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     jq \
     fonts-dejavu-core \
     fonts-noto-core \
+    fonts-noto-cjk \
     fonts-liberation \
     libpango-1.0-0 \
     libpangoft2-1.0-0 \
