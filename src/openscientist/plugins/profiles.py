@@ -2,20 +2,23 @@
 
 from __future__ import annotations
 
+import copy
+import inspect
 import json
 import math
 import re
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from openscientist.plugins.builtin import (
-    BUILTIN_PLUGINS,
-    IterationSummaryConfig,
-    ReviewAgentConfig,
+from openscientist.plugins.builtin import BUILTIN_PLUGINS
+from openscientist.plugins.catalog import (
+    get_plugin_config_model,
+    get_plugin_forbidden_api_keys,
 )
-from openscientist.plugins.contracts import PluginConfigError
+from openscientist.plugins.contracts import HookName, OnErrorPolicy, PluginConfigError
 from openscientist.plugins.registry import (
     PipelineConfig,
     PipelineSettings,
@@ -26,7 +29,6 @@ API_MAX_REVISION_ROUNDS = 5
 API_MAX_REVISION_ITERATIONS = 5
 API_MAX_FEEDBACK_TIMEOUT_SECONDS = 7200
 
-_FORBIDDEN_REVIEW_API_KEYS: frozenset[str] = frozenset({"base_url", "api_key_env"})
 _BARE_TOML_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
@@ -135,6 +137,157 @@ BUILTIN_PROFILES: dict[str, Callable[[], PipelineConfig]] = {
 }
 
 
+@dataclass(frozen=True)
+class BuiltinProfileMetadata:
+    """Display metadata for a built-in pipeline profile."""
+
+    label: str
+    description: str
+
+
+BUILTIN_PROFILE_METADATA: dict[str, BuiltinProfileMetadata] = {
+    "stock": BuiltinProfileMetadata(
+        label="Stock",
+        description="Baseline OpenScientist discovery with no lifecycle plugins enabled.",
+    ),
+    "review": BuiltinProfileMetadata(
+        label="Review",
+        description=(
+            "Runs an independent standard-rubric peer review after report generation "
+            "(up to 1 revision round)."
+        ),
+    ),
+    "strict_review": BuiltinProfileMetadata(
+        label="Strict Review",
+        description=(
+            "Runs an independent strict-rubric peer review after report generation "
+            "(up to 2 revision rounds)."
+        ),
+    ),
+    "interactive": BuiltinProfileMetadata(
+        label="Interactive",
+        description=(
+            "Generates per-iteration scientist briefings after each iteration; "
+            "pair with co-investigate mode."
+        ),
+    ),
+    "interactive_review": BuiltinProfileMetadata(
+        label="Interactive + Review",
+        description=(
+            "Combines per-iteration scientist briefings with strict post-report peer review."
+        ),
+    ),
+}
+
+
+class ApiPluginEntry(BaseModel):
+    """API-safe view of a plugin entry (omits host-only ``target``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    enabled: bool = True
+    hooks: list[HookName] | None = None
+    on_error: OnErrorPolicy = "warn"
+    timeout_seconds: float | None = Field(default=None, gt=0)
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class ApiPipelineConfig(BaseModel):
+    """API-safe view of a resolved pipeline configuration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    pipeline: PipelineSettings = Field(default_factory=PipelineSettings)
+    plugins: list[ApiPluginEntry] = Field(default_factory=list)
+
+
+class BuiltinProfileDescriptor(BaseModel):
+    """Metadata and API-safe resolved configuration for one built-in profile."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    label: str
+    description: str
+    config: ApiPipelineConfig
+
+
+def _build_profile_descriptor(
+    name: str,
+    factory: Callable[[], PipelineConfig],
+) -> BuiltinProfileDescriptor:
+    meta = BUILTIN_PROFILE_METADATA.get(name)
+    if meta is not None:
+        label = meta.label
+        description = meta.description
+    else:
+        label = name.replace("_", " ").title()
+        doc = inspect.getdoc(factory) or ""
+        description = doc.splitlines()[0].strip() if doc else ""
+
+    resolved = factory()
+    api_config = ApiPipelineConfig(
+        pipeline=resolved.pipeline,
+        plugins=[
+            ApiPluginEntry(
+                name=entry.name,
+                enabled=entry.enabled,
+                hooks=list(entry.hooks) if entry.hooks is not None else None,
+                on_error=entry.on_error,
+                timeout_seconds=entry.timeout_seconds,
+                config=dict(entry.config),
+            )
+            for entry in resolved.plugins
+        ],
+    )
+    return BuiltinProfileDescriptor(
+        name=name,
+        label=label,
+        description=description,
+        config=api_config,
+    )
+
+
+def get_builtin_profile_descriptor(
+    name: str,
+    *,
+    profiles: Mapping[str, Callable[[], PipelineConfig]] | None = None,
+) -> BuiltinProfileDescriptor | None:
+    """Return the descriptor for a single built-in profile, or ``None`` if unknown."""
+    profile_map = BUILTIN_PROFILES if profiles is None else profiles
+    key = name.strip().lower()
+    factory = profile_map.get(key)
+    if factory is None:
+        return None
+    return _build_profile_descriptor(key, factory)
+
+
+def list_builtin_profile_descriptors(
+    profiles: Mapping[str, Callable[[], PipelineConfig]] | None = None,
+) -> list[BuiltinProfileDescriptor]:
+    """Return descriptors for all registered built-in profiles in declaration order."""
+    profile_map = BUILTIN_PROFILES if profiles is None else profiles
+    return [_build_profile_descriptor(name, factory) for name, factory in profile_map.items()]
+
+
+def build_api_pipeline_settings_schema() -> dict[str, Any]:
+    """Build an API-safe JSON Schema for ``pipeline_config.pipeline`` with API caps applied."""
+    schema: dict[str, Any] = copy.deepcopy(PipelineSettings.model_json_schema())
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        caps = {
+            "max_revision_rounds": API_MAX_REVISION_ROUNDS,
+            "max_revision_iterations": API_MAX_REVISION_ITERATIONS,
+            "feedback_timeout_seconds": API_MAX_FEEDBACK_TIMEOUT_SECONDS,
+        }
+        for field_name, cap in caps.items():
+            field_schema = properties.get(field_name)
+            if isinstance(field_schema, dict):
+                field_schema["maximum"] = cap
+    return schema
+
+
 def _validate_api_config(config: PipelineConfig) -> PipelineConfig:
     """Enforce API security boundaries on a resolved ``PipelineConfig``."""
     if config.pipeline.max_revision_rounds > API_MAX_REVISION_ROUNDS:
@@ -155,31 +308,28 @@ def _validate_api_config(config: PipelineConfig) -> PipelineConfig:
             raise PluginConfigError(
                 f"plugin {entry.name!r} may not specify a custom 'target' via the API"
             )
-        if entry.name not in BUILTIN_PLUGINS:
+        target = BUILTIN_PLUGINS.get(entry.name)
+        if target is None:
             raise PluginConfigError(
                 f"plugin {entry.name!r} is not an allowed built-in plugin "
                 f"(allowed: {sorted(BUILTIN_PLUGINS)})"
             )
-        if entry.name == "review_agent":
-            forbidden = sorted(_FORBIDDEN_REVIEW_API_KEYS.intersection(entry.config))
-            if forbidden:
-                raise PluginConfigError(
-                    f"review_agent config key(s) {forbidden} cannot be set via the API"
-                )
+        forbidden = sorted(get_plugin_forbidden_api_keys(target).intersection(entry.config))
+        if forbidden:
+            raise PluginConfigError(
+                f"{entry.name} config key(s) {forbidden} cannot be set via the API"
+            )
+        config_model = get_plugin_config_model(target)
+        if config_model is not None:
             try:
-                ReviewAgentConfig.model_validate(entry.config)
+                config_model.model_validate(entry.config)
             except ValidationError as exc:
-                raise PluginConfigError(f"invalid review_agent config: {exc}") from exc
-        elif entry.name == "iteration_summary":
-            forbidden = sorted(_FORBIDDEN_REVIEW_API_KEYS.intersection(entry.config))
-            if forbidden:
-                raise PluginConfigError(
-                    f"iteration_summary config key(s) {forbidden} cannot be set via the API"
-                )
-            try:
-                IterationSummaryConfig.model_validate(entry.config)
-            except ValidationError as exc:
-                raise PluginConfigError(f"invalid iteration_summary config: {exc}") from exc
+                raise PluginConfigError(f"invalid {entry.name} config: {exc}") from exc
+        elif entry.config:
+            raise PluginConfigError(
+                f"{entry.name} does not accept config overrides via the API "
+                f"(got keys: {sorted(entry.config)})"
+            )
 
     return config
 

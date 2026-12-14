@@ -10,6 +10,16 @@ from openscientist.plugins.builtin import (
     ReviewDocument,
     ReviewVerdict,
 )
+from openscientist.plugins.catalog import (
+    DEFAULT_API_FORBIDDEN_PLUGIN_CONFIG_KEYS,
+    BuiltinPluginDescriptor,
+    build_api_config_schema,
+    build_api_plugin_entry_schema,
+    get_builtin_plugin_descriptor,
+    get_plugin_config_model,
+    get_plugin_forbidden_api_keys,
+    list_builtin_plugin_descriptors,
+)
 from openscientist.plugins.contracts import (
     LIVE_REPORT_FILENAME,
     ArtifactKind,
@@ -28,8 +38,16 @@ from openscientist.plugins.contracts import (
 )
 from openscientist.plugins.events import EventRecord, EventSink, read_events
 from openscientist.plugins.profiles import (
+    BUILTIN_PROFILE_METADATA,
     BUILTIN_PROFILES,
+    ApiPipelineConfig,
+    ApiPluginEntry,
+    BuiltinProfileDescriptor,
+    BuiltinProfileMetadata,
+    build_api_pipeline_settings_schema,
     dump_pipeline_toml,
+    get_builtin_profile_descriptor,
+    list_builtin_profile_descriptors,
     resolve_api_pipeline_config,
 )
 from openscientist.plugins.registry import (
@@ -61,11 +79,18 @@ from openscientist.plugins.workspace import (
 )
 
 __all__ = [
+    "ApiPipelineConfig",
+    "ApiPluginEntry",
     "ArtifactKind",
     "ArtifactRef",
     "BUILTIN_PLUGINS",
     "BUILTIN_PROFILES",
+    "BUILTIN_PROFILE_METADATA",
     "BoundPlugin",
+    "BuiltinPluginDescriptor",
+    "BuiltinProfileDescriptor",
+    "BuiltinProfileMetadata",
+    "DEFAULT_API_FORBIDDEN_PLUGIN_CONFIG_KEYS",
     "EVENTS_FILENAME",
     "EventRecord",
     "EventSink",
@@ -99,12 +124,21 @@ __all__ = [
     "StageStatus",
     "WorkspaceLayout",
     "archive_report",
+    "build_api_config_schema",
+    "build_api_pipeline_settings_schema",
+    "build_api_plugin_entry_schema",
     "build_job_context",
     "build_revision_prompt",
     "collect_review_artifacts",
     "collect_target_hypotheses",
     "dump_pipeline_toml",
+    "get_builtin_plugin_descriptor",
+    "get_builtin_profile_descriptor",
+    "get_plugin_config_model",
+    "get_plugin_forbidden_api_keys",
     "install_job_pipeline_config",
+    "list_builtin_plugin_descriptors",
+    "list_builtin_profile_descriptors",
     "load_pipeline_config",
     "read_events",
     "resolve_api_pipeline_config",
