@@ -4,6 +4,73 @@ These endpoints form the headless seam backed directly by `jobs/<job_id>/events.
 
 ---
 
+## Discover Built-in Pipeline Profiles
+
+`GET /api/v1/pipeline/profiles` and `GET /api/v1/pipeline/profiles/{profile_name}`
+
+Returns the server's built-in lifecycle pipeline presets, including human-readable labels, descriptions, and API-safe resolved `config` objects (omitting host-only `target` fields). Any returned `profile.config` can be passed directly as `pipeline_config` to `POST /api/v1/jobs` or used to pre-populate a job-creation UI.
+
+```bash
+# List all built-in profiles
+curl -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  "$OPENSCIENTIST_URL/pipeline/profiles" | jq
+
+# Fetch a single profile (returns 404 if unknown)
+curl -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  "$OPENSCIENTIST_URL/pipeline/profiles/review" | jq
+```
+
+### Example Response (`GET /api/v1/pipeline/profiles`)
+
+```json
+{
+  "profiles": [
+    {
+      "name": "stock",
+      "label": "Stock",
+      "description": "Baseline OpenScientist discovery with no lifecycle plugins enabled.",
+      "config": {
+        "pipeline": {
+          "max_revision_rounds": 2,
+          "max_revision_iterations": 3,
+          "default_timeout_seconds": 300.0,
+          "feedback_timeout_seconds": 900,
+          "on_feedback_timeout": "continue"
+        },
+        "plugins": []
+      }
+    },
+    {
+      "name": "review",
+      "label": "Review",
+      "description": "Runs an independent standard-rubric peer review after report generation (up to 1 revision round).",
+      "config": {
+        "pipeline": {
+          "max_revision_rounds": 1,
+          "max_revision_iterations": 2,
+          "default_timeout_seconds": 300.0,
+          "feedback_timeout_seconds": 900,
+          "on_feedback_timeout": "continue"
+        },
+        "plugins": [
+          {
+            "name": "review_agent",
+            "enabled": true,
+            "hooks": ["after_report"],
+            "on_error": "warn",
+            "timeout_seconds": 180.0,
+            "config": {"rubric": "standard"}
+          }
+        ]
+      }
+    }
+  ],
+  "total": 5
+}
+```
+
+---
+
 ## Pipeline Profiles & Config Overrides (`POST /api/v1/jobs`)
 
 When creating a job via `POST /api/v1/jobs`, pass `pipeline_profile` and/or `pipeline_config` to control lifecycle plugins (such as `review_agent`) for that job. If both are omitted, the deployment's root `pipeline.toml` is copied into the job directory.

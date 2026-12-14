@@ -24,6 +24,7 @@ from openscientist.database.rls import set_current_user, use_app_role
 from openscientist.database.session import get_session, thread_safe_user_session
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.plugins import (
+    BUILTIN_PROFILES,
     ArtifactRef,
     EventSink,
     PipelineConfig,
@@ -783,3 +784,93 @@ async def test_stages_endpoint_loads_iter_and_round_manifests(
             ("iteration_summary", 1, "Iter 1 summary"),
             ("iteration_summary", 2, "Iter 2 summary"),
         ]
+
+
+# ── Pipeline Profiles discovery endpoints ──
+
+
+@pytest.mark.asyncio
+async def test_pipeline_profiles_endpoints_require_auth() -> None:
+    app = FastAPI()
+    app.include_router(api_router)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        list_resp = await client.get("/api/v1/pipeline/profiles")
+        assert list_resp.status_code == 401
+
+        detail_resp = await client.get("/api/v1/pipeline/profiles/review")
+        assert detail_resp.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_pipeline_profiles_list_and_detail_endpoints(
+    db_session: AsyncSession,
+    api_users: tuple[User, User],
+) -> None:
+    owner, _ = api_users
+    app = _build_app(db_session, owner)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.get("/api/v1/pipeline/profiles")
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+
+        expected_names = ["stock", "review", "strict_review", "interactive", "interactive_review"]
+        assert body["total"] == len(expected_names)
+        assert [p["name"] for p in body["profiles"]] == expected_names
+
+        for profile in body["profiles"]:
+            assert profile["label"]
+            assert profile["description"]
+            for plugin_entry in profile["config"]["plugins"]:
+                assert "target" not in plugin_entry
+
+            # Every advertised profile config must round-trip cleanly through API validation.
+            resolved = resolve_api_pipeline_config(overrides=profile["config"])
+            assert resolved == BUILTIN_PROFILES[profile["name"]]()
+
+        # Single-profile lookup (including case normalization)
+        review_resp = await client.get("/api/v1/pipeline/profiles/review")
+        assert review_resp.status_code == 200, review_resp.text
+        review_body = review_resp.json()
+        assert review_body["name"] == "review"
+        assert review_body["label"] == "Review"
+        assert review_body["config"]["pipeline"]["max_revision_rounds"] == 1
+        assert review_body["config"]["plugins"][0]["name"] == "review_agent"
+        assert review_body["config"]["plugins"][0]["config"] == {"rubric": "standard"}
+
+        upper_resp = await client.get("/api/v1/pipeline/profiles/STRICT_REVIEW")
+        assert upper_resp.status_code == 200, upper_resp.text
+        assert upper_resp.json()["name"] == "strict_review"
+
+        missing_resp = await client.get("/api/v1/pipeline/profiles/nonexistent")
+        assert missing_resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_pipeline_profiles_endpoint_discovers_newly_registered_profile(
+    db_session: AsyncSession,
+    api_users: tuple[User, User],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _custom_fast_profile() -> PipelineConfig:
+        """Fast single-round preset for smoke testing."""
+        return PipelineConfig()
+
+    monkeypatch.setitem(BUILTIN_PROFILES, "custom_fast", _custom_fast_profile)
+
+    owner, _ = api_users
+    app = _build_app(db_session, owner)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        list_resp = await client.get("/api/v1/pipeline/profiles")
+        assert list_resp.status_code == 200, list_resp.text
+        body = list_resp.json()
+        assert body["total"] == 6
+        names = [p["name"] for p in body["profiles"]]
+        assert "custom_fast" in names
+
+        detail_resp = await client.get("/api/v1/pipeline/profiles/custom_fast")
+        assert detail_resp.status_code == 200, detail_resp.text
+        detail = detail_resp.json()
+        assert detail["name"] == "custom_fast"
+        assert detail["label"] == "Custom Fast"
+        assert detail["description"] == "Fast single-round preset for smoke testing."
+        assert detail["config"]["plugins"] == []

@@ -12,6 +12,7 @@ from .endpoints import (
     job_pipeline_router,
     jobs_router,
     keys_router,
+    pipeline_router,
     shares_router,
     skills_router,
 )
@@ -26,6 +27,7 @@ api_router.include_router(jobs_router)
 api_router.include_router(job_feedback_router)
 api_router.include_router(job_knowledge_router)
 api_router.include_router(job_pipeline_router)
+api_router.include_router(pipeline_router)
 api_router.include_router(keys_router)
 api_router.include_router(shares_router)
 api_router.include_router(skills_router)

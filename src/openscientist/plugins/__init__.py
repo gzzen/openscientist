@@ -28,8 +28,15 @@ from openscientist.plugins.contracts import (
 )
 from openscientist.plugins.events import EventRecord, EventSink, read_events
 from openscientist.plugins.profiles import (
+    BUILTIN_PROFILE_METADATA,
     BUILTIN_PROFILES,
+    ApiPipelineConfig,
+    ApiPluginEntry,
+    BuiltinProfileDescriptor,
+    BuiltinProfileMetadata,
     dump_pipeline_toml,
+    get_builtin_profile_descriptor,
+    list_builtin_profile_descriptors,
     resolve_api_pipeline_config,
 )
 from openscientist.plugins.registry import (
@@ -61,11 +68,16 @@ from openscientist.plugins.workspace import (
 )
 
 __all__ = [
+    "ApiPipelineConfig",
+    "ApiPluginEntry",
     "ArtifactKind",
     "ArtifactRef",
     "BUILTIN_PLUGINS",
     "BUILTIN_PROFILES",
+    "BUILTIN_PROFILE_METADATA",
     "BoundPlugin",
+    "BuiltinProfileDescriptor",
+    "BuiltinProfileMetadata",
     "EVENTS_FILENAME",
     "EventRecord",
     "EventSink",
@@ -104,7 +116,9 @@ __all__ = [
     "collect_review_artifacts",
     "collect_target_hypotheses",
     "dump_pipeline_toml",
+    "get_builtin_profile_descriptor",
     "install_job_pipeline_config",
+    "list_builtin_profile_descriptors",
     "load_pipeline_config",
     "read_events",
     "resolve_api_pipeline_config",

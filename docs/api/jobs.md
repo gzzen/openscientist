@@ -22,7 +22,7 @@ Accepts either `application/json` (literature/computational jobs) or `multipart/
 | `investigation_mode` | `"autonomous" \| "coinvestigate"` | `"autonomous"` | Pause for feedback between iterations when `"coinvestigate"` |
 | `pdb_code` | `string \| null` | `null` | Optional PDB ID (max 10 chars) |
 | `space_group` | `string \| null` | `null` | Optional crystal space group (max 50 chars) |
-| `pipeline_profile` *(new)* | `"stock" \| "review" \| "strict_review" \| null` | `null` | Named lifecycle pipeline preset (see [pipeline.md](pipeline.md)) |
+| `pipeline_profile` *(new)* | `"stock" \| "review" \| "strict_review" \| "interactive" \| "interactive_review" \| null` | `null` | Named lifecycle pipeline preset (discoverable via `GET /api/v1/pipeline/profiles`; see [pipeline.md](pipeline.md)) |
 | `pipeline_config` *(new)* | `object \| null` | `null` | Validated pipeline/plugin overrides (JSON string in multipart forms) |
 | `data_files` | `file[]` | `[]` | Uploaded files (multipart only; also accepts `data_files[]`) |
 
