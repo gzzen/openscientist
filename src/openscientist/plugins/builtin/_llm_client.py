@@ -24,6 +24,7 @@ TextEvaluator = Callable[[str, str], Awaitable[str]]
 
 _LLM_PROXY_URL_ENV = "OPENSCIENTIST_LLM_PROXY_URL"
 _ANTHROPIC_VERSION = "2023-06-01"
+LLM_API_FORBIDDEN_CONFIG_KEYS: frozenset[str] = frozenset({"base_url", "api_key_env"})
 
 DEFAULT_PROVIDER_MODELS: dict[str, str] = {
     "anthropic": "claude-sonnet-4-6",

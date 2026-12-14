@@ -6,13 +6,14 @@ import asyncio
 import json
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import MagicMock
 
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -24,9 +25,12 @@ from openscientist.database.rls import set_current_user, use_app_role
 from openscientist.database.session import get_session, thread_safe_user_session
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.plugins import (
+    BUILTIN_PLUGINS,
     BUILTIN_PROFILES,
     ArtifactRef,
     EventSink,
+    HookName,
+    JobContext,
     PipelineConfig,
     PluginConfigError,
     StageResult,
@@ -874,3 +878,185 @@ async def test_pipeline_profiles_endpoint_discovers_newly_registered_profile(
         assert detail["label"] == "Custom Fast"
         assert detail["description"] == "Fast single-round preset for smoke testing."
         assert detail["config"]["plugins"] == []
+
+
+# ── Pipeline Plugins discovery endpoints & dynamic validation ──
+
+
+@pytest.mark.asyncio
+async def test_pipeline_plugins_endpoints_require_auth() -> None:
+    app = FastAPI()
+    app.include_router(api_router)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        list_resp = await client.get("/api/v1/pipeline/plugins")
+        assert list_resp.status_code == 401
+
+        detail_resp = await client.get("/api/v1/pipeline/plugins/review_agent")
+        assert detail_resp.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_pipeline_plugins_list_and_detail_endpoints(
+    db_session: AsyncSession,
+    api_users: tuple[User, User],
+) -> None:
+    owner, _ = api_users
+    app = _build_app(db_session, owner)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.get("/api/v1/pipeline/plugins")
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+
+        assert body["total"] == 2
+        assert [p["name"] for p in body["plugins"]] == ["iteration_summary", "review_agent"]
+
+        by_name = {p["name"]: p for p in body["plugins"]}
+        assert by_name["iteration_summary"]["display_name"] == "Iteration Summary"
+        assert by_name["iteration_summary"]["hooks"] == ["after_iteration"]
+        assert by_name["review_agent"]["display_name"] == "Review Agent"
+        assert by_name["review_agent"]["hooks"] == ["after_report"]
+
+        for plugin in body["plugins"]:
+            assert plugin["description"]
+            schema = plugin["config_schema"]
+            assert schema["type"] == "object"
+            props = schema["properties"]
+            assert "base_url" not in props
+            assert "api_key_env" not in props
+            assert "base_url" not in schema.get("required", [])
+            assert "api_key_env" not in schema.get("required", [])
+
+        assert set(by_name["review_agent"]["config_schema"]["properties"]["rubric"]["enum"]) == {
+            "strict",
+            "standard",
+        }
+        assert set(by_name["iteration_summary"]["config_schema"]["properties"]["mode"]["enum"]) == {
+            "llm",
+            "deterministic",
+        }
+
+        detail_resp = await client.get("/api/v1/pipeline/plugins/review_agent")
+        assert detail_resp.status_code == 200, detail_resp.text
+        assert detail_resp.json() == by_name["review_agent"]
+
+        missing_resp = await client.get("/api/v1/pipeline/plugins/nonexistent")
+        assert missing_resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_newly_registered_builtin_plugin_auto_discovers_and_validates(
+    db_session: AsyncSession,
+    api_users: tuple[User, User],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _CitationCheckConfig(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        strict: bool = True
+        min_sources: int = Field(default=2, ge=1)
+        api_key_env: str | None = None
+        host_secret_path: str
+
+    class _CitationCheckPlugin:
+        name = "citation_check"
+        display_name: ClassVar[str] = "Citation Check"
+        description: ClassVar[str] = "Verifies citations in the final report."
+        hooks: tuple[HookName, ...] = ("after_report",)
+        config_model: ClassVar[type[BaseModel]] = _CitationCheckConfig
+        api_forbidden_config_keys: ClassVar[frozenset[str]] = frozenset({"host_secret_path"})
+
+        async def run(self, hook: HookName, ctx: JobContext) -> StageResult:
+            return StageResult(plugin_name=self.name, hook=hook, status="pass")
+
+    class _ZeroConfigPlugin:
+        """Marks completed jobs with a verification banner."""
+
+        name = "zero_config_marker"
+        hooks: tuple[HookName, ...] = ("on_job_complete",)
+
+        async def run(self, hook: HookName, ctx: JobContext) -> StageResult:
+            return StageResult(plugin_name=self.name, hook=hook, status="pass")
+
+    monkeypatch.setitem(BUILTIN_PLUGINS, _CitationCheckPlugin.name, _CitationCheckPlugin)
+    monkeypatch.setitem(BUILTIN_PLUGINS, _ZeroConfigPlugin.name, _ZeroConfigPlugin)
+
+    owner, _ = api_users
+    app = _build_app(db_session, owner)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        list_resp = await client.get("/api/v1/pipeline/plugins")
+        assert list_resp.status_code == 200, list_resp.text
+        body = list_resp.json()
+        assert body["total"] == 4
+        by_name = {p["name"]: p for p in body["plugins"]}
+        assert "citation_check" in by_name
+        assert "zero_config_marker" in by_name
+
+        # Forbidden keys (both default api_key_env and custom host_secret_path) stripped from
+        # properties and required.
+        cite_schema = by_name["citation_check"]["config_schema"]
+        assert "strict" in cite_schema["properties"]
+        assert "min_sources" in cite_schema["properties"]
+        assert "api_key_env" not in cite_schema["properties"]
+        assert "host_secret_path" not in cite_schema["properties"]
+        assert "required" not in cite_schema
+
+        # Fallback metadata & empty schema for zero-config plugin.
+        zero_resp = await client.get("/api/v1/pipeline/plugins/zero_config_marker")
+        assert zero_resp.status_code == 200, zero_resp.text
+        zero = zero_resp.json()
+        assert zero["display_name"] == "Zero Config Marker"
+        assert zero["description"] == "Marks completed jobs with a verification banner."
+        assert zero["hooks"] == ["on_job_complete"]
+        assert zero["config_schema"] == {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        }
+
+    # Generic API validation enforces Pydantic schema & forbidden keys automatically.
+    class _OptionalSecretConfig(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        strict: bool = True
+        min_sources: int = Field(default=2, ge=1)
+        api_key_env: str | None = None
+        host_secret_path: str | None = None
+
+    monkeypatch.setattr(_CitationCheckPlugin, "config_model", _OptionalSecretConfig)
+
+    valid = resolve_api_pipeline_config(
+        overrides={
+            "plugins": [
+                {"name": "citation_check", "config": {"strict": False, "min_sources": 3}},
+                {"name": "zero_config_marker"},
+            ]
+        }
+    )
+    assert valid is not None
+    assert [p.name for p in valid.plugins] == ["citation_check", "zero_config_marker"]
+
+    with pytest.raises(PluginConfigError, match="invalid citation_check config"):
+        resolve_api_pipeline_config(
+            overrides={"plugins": [{"name": "citation_check", "config": {"min_sources": 0}}]}
+        )
+
+    with pytest.raises(PluginConfigError, match="cannot be set via the API"):
+        resolve_api_pipeline_config(
+            overrides={
+                "plugins": [{"name": "citation_check", "config": {"api_key_env": "SECRET_KEY"}}]
+            }
+        )
+
+    with pytest.raises(PluginConfigError, match="cannot be set via the API"):
+        resolve_api_pipeline_config(
+            overrides={
+                "plugins": [
+                    {"name": "citation_check", "config": {"host_secret_path": "/etc/passwd"}}
+                ]
+            }
+        )
+
+    with pytest.raises(PluginConfigError, match="does not accept config overrides"):
+        resolve_api_pipeline_config(
+            overrides={"plugins": [{"name": "zero_config_marker", "config": {"unexpected": True}}]}
+        )

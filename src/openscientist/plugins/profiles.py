@@ -12,10 +12,10 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from openscientist.plugins.builtin import (
-    BUILTIN_PLUGINS,
-    IterationSummaryConfig,
-    ReviewAgentConfig,
+from openscientist.plugins.builtin import BUILTIN_PLUGINS
+from openscientist.plugins.catalog import (
+    get_plugin_config_model,
+    get_plugin_forbidden_api_keys,
 )
 from openscientist.plugins.contracts import HookName, OnErrorPolicy, PluginConfigError
 from openscientist.plugins.registry import (
@@ -28,7 +28,6 @@ API_MAX_REVISION_ROUNDS = 5
 API_MAX_REVISION_ITERATIONS = 5
 API_MAX_FEEDBACK_TIMEOUT_SECONDS = 7200
 
-_FORBIDDEN_REVIEW_API_KEYS: frozenset[str] = frozenset({"base_url", "api_key_env"})
 _BARE_TOML_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
@@ -291,31 +290,28 @@ def _validate_api_config(config: PipelineConfig) -> PipelineConfig:
             raise PluginConfigError(
                 f"plugin {entry.name!r} may not specify a custom 'target' via the API"
             )
-        if entry.name not in BUILTIN_PLUGINS:
+        target = BUILTIN_PLUGINS.get(entry.name)
+        if target is None:
             raise PluginConfigError(
                 f"plugin {entry.name!r} is not an allowed built-in plugin "
                 f"(allowed: {sorted(BUILTIN_PLUGINS)})"
             )
-        if entry.name == "review_agent":
-            forbidden = sorted(_FORBIDDEN_REVIEW_API_KEYS.intersection(entry.config))
-            if forbidden:
-                raise PluginConfigError(
-                    f"review_agent config key(s) {forbidden} cannot be set via the API"
-                )
+        forbidden = sorted(get_plugin_forbidden_api_keys(target).intersection(entry.config))
+        if forbidden:
+            raise PluginConfigError(
+                f"{entry.name} config key(s) {forbidden} cannot be set via the API"
+            )
+        config_model = get_plugin_config_model(target)
+        if config_model is not None:
             try:
-                ReviewAgentConfig.model_validate(entry.config)
+                config_model.model_validate(entry.config)
             except ValidationError as exc:
-                raise PluginConfigError(f"invalid review_agent config: {exc}") from exc
-        elif entry.name == "iteration_summary":
-            forbidden = sorted(_FORBIDDEN_REVIEW_API_KEYS.intersection(entry.config))
-            if forbidden:
-                raise PluginConfigError(
-                    f"iteration_summary config key(s) {forbidden} cannot be set via the API"
-                )
-            try:
-                IterationSummaryConfig.model_validate(entry.config)
-            except ValidationError as exc:
-                raise PluginConfigError(f"invalid iteration_summary config: {exc}") from exc
+                raise PluginConfigError(f"invalid {entry.name} config: {exc}") from exc
+        elif entry.config:
+            raise PluginConfigError(
+                f"{entry.name} does not accept config overrides via the API "
+                f"(got keys: {sorted(entry.config)})"
+            )
 
     return config
 

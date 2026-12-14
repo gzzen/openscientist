@@ -13,7 +13,7 @@ import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 from uuid import UUID
 
 import httpx
@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from openscientist.artifact_packager import MAX_ARTIFACT_FILE_SIZE_BYTES
 from openscientist.job_files import list_job_files, read_job_file_text
 from openscientist.plugins.builtin._llm_client import (
+    LLM_API_FORBIDDEN_CONFIG_KEYS,
     ApiFormat,
     ReasoningEffort,
     TextEvaluator,
@@ -49,18 +50,56 @@ class IterationSummaryConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    mode: SummaryMode = "llm"
-    fallback_to_deterministic: bool = True
-    model: str | None = None
-    temperature: float | None = Field(default=0.2, ge=0.0, le=2.0)
-    max_output_tokens: int = Field(default=8192, ge=256)
-    reasoning_effort: ReasoningEffort | None = None
-    request_timeout_seconds: float = Field(default=90.0, gt=0)
-    api_format: ApiFormat = "auto"
+    mode: SummaryMode = Field(
+        default="llm",
+        description="Summary generation mode: 'llm' synthesis or zero-LLM 'deterministic' recap.",
+    )
+    fallback_to_deterministic: bool = Field(
+        default=True,
+        description="Fall back to a deterministic summary if the LLM request fails.",
+    )
+    model: str | None = Field(
+        default=None,
+        description="Optional LLM model override; defaults to the deployment provider model.",
+    )
+    temperature: float | None = Field(
+        default=0.2,
+        ge=0.0,
+        le=2.0,
+        description="Sampling temperature for LLM summary synthesis.",
+    )
+    max_output_tokens: int = Field(
+        default=8192,
+        ge=256,
+        description="Maximum output tokens generated for the iteration briefing.",
+    )
+    reasoning_effort: ReasoningEffort | None = Field(
+        default=None,
+        description="Optional reasoning effort level for models that support extended thinking.",
+    )
+    request_timeout_seconds: float = Field(
+        default=90.0,
+        gt=0,
+        description="HTTP timeout in seconds for the summary LLM request.",
+    )
+    api_format: ApiFormat = Field(
+        default="auto",
+        description="Wire format for the LLM API call ('auto', 'anthropic_messages', 'openai_responses', or 'openai_chat').",
+    )
     base_url: str | None = None
     api_key_env: str | None = None
-    max_actions: int = Field(default=25, ge=1, le=200)
-    max_action_output_chars: int = Field(default=800, ge=100, le=10_000)
+    max_actions: int = Field(
+        default=25,
+        ge=1,
+        le=200,
+        description="Maximum logged actions from the iteration included in the prompt.",
+    )
+    max_action_output_chars: int = Field(
+        default=800,
+        ge=100,
+        le=10_000,
+        description="Maximum characters kept from each action's output.",
+    )
 
 
 class IterationBriefing(BaseModel):
@@ -476,7 +515,14 @@ class IterationSummaryPlugin:
     """Built-in ``after_iteration`` plugin generating scientist-facing iteration summaries."""
 
     name = "iteration_summary"
+    display_name: ClassVar[str] = "Iteration Summary"
+    description: ClassVar[str] = (
+        "Generates a scientist-facing Markdown briefing and completion readiness "
+        "assessment after each iteration."
+    )
     hooks: tuple[HookName, ...] = ("after_iteration",)
+    config_model: ClassVar[type[BaseModel]] = IterationSummaryConfig
+    api_forbidden_config_keys: ClassVar[frozenset[str]] = LLM_API_FORBIDDEN_CONFIG_KEYS
 
     def __init__(
         self,

@@ -71,6 +71,74 @@ curl -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
 
 ---
 
+## Discover Built-in Plugins & Config Schemas
+
+`GET /api/v1/pipeline/plugins` and `GET /api/v1/pipeline/plugins/{plugin_name}`
+
+Returns all API-allowed built-in lifecycle plugins along with their default hooks and API-safe Pydantic JSON Schemas (`config_schema`). Host-only keys forbidden over the API (such as `base_url` and `api_key_env`) are stripped from `config_schema`, so frontends can render dynamic plugin config forms directly from this endpoint. Any new built-in plugin registered in `BUILTIN_PLUGINS` automatically appears here and is validated against its `config_model` in `POST /api/v1/jobs`.
+
+```bash
+# List all built-in plugins and their config schemas
+curl -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  "$OPENSCIENTIST_URL/pipeline/plugins" | jq
+
+# Fetch a single built-in plugin descriptor (returns 404 if unknown)
+curl -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  "$OPENSCIENTIST_URL/pipeline/plugins/review_agent" | jq
+```
+
+### Example Response (`GET /api/v1/pipeline/plugins`)
+
+```json
+{
+  "plugins": [
+    {
+      "name": "iteration_summary",
+      "display_name": "Iteration Summary",
+      "description": "Generates a scientist-facing Markdown briefing and completion readiness assessment after each iteration.",
+      "hooks": ["after_iteration"],
+      "config_schema": {
+        "type": "object",
+        "title": "IterationSummaryConfig",
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": ["llm", "deterministic"],
+            "default": "llm",
+            "title": "Mode",
+            "description": "Summary generation mode: 'llm' synthesis or zero-LLM 'deterministic' recap."
+          }
+        }
+      }
+    },
+    {
+      "name": "review_agent",
+      "display_name": "Review Agent",
+      "description": "Runs an independent LLM peer review of the compiled report, knowledge state, and execution logs.",
+      "hooks": ["after_report"],
+      "config_schema": {
+        "type": "object",
+        "title": "ReviewAgentConfig",
+        "additionalProperties": false,
+        "properties": {
+          "rubric": {
+            "type": "string",
+            "enum": ["strict", "standard"],
+            "default": "strict",
+            "title": "Rubric",
+            "description": "Built-in peer-review rubric strictness ('strict' or 'standard')."
+          }
+        }
+      }
+    }
+  ],
+  "total": 2
+}
+```
+
+---
+
 ## Pipeline Profiles & Config Overrides (`POST /api/v1/jobs`)
 
 When creating a job via `POST /api/v1/jobs`, pass `pipeline_profile` and/or `pipeline_config` to control lifecycle plugins (such as `review_agent`) for that job. If both are omitted, the deployment's root `pipeline.toml` is copied into the job directory.
