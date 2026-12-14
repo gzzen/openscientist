@@ -1,6 +1,8 @@
-"""Pipeline metadata discovery endpoints (built-in profiles and plugins)."""
+"""Pipeline metadata discovery endpoints (built-in profiles, plugins, and config schemas)."""
 
 from __future__ import annotations
+
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
@@ -10,6 +12,8 @@ from openscientist.database.models import User
 from openscientist.plugins import (
     BuiltinPluginDescriptor,
     BuiltinProfileDescriptor,
+    build_api_pipeline_settings_schema,
+    build_api_plugin_entry_schema,
     get_builtin_plugin_descriptor,
     get_builtin_profile_descriptor,
     list_builtin_plugin_descriptors,
@@ -37,6 +41,19 @@ class PipelinePluginListResponse(BaseModel):
         ..., description="Built-in lifecycle plugins and their API-safe config schemas"
     )
     total: int = Field(..., description="Total number of built-in plugins")
+
+
+class PipelineSchemaResponse(BaseModel):
+    """Response containing API-enforced JSON Schemas for ``pipeline_config``."""
+
+    pipeline_settings_schema: dict[str, Any] = Field(
+        ...,
+        description="JSON Schema for pipeline_config.pipeline with API guardrail caps applied",
+    )
+    plugin_entry_schema: dict[str, Any] = Field(
+        ...,
+        description="JSON Schema for pipeline_config.plugins[] entries (omits host-only target)",
+    )
 
 
 @router.get("/profiles", response_model=PipelineProfileListResponse)
@@ -85,3 +102,14 @@ async def get_pipeline_plugin(
             detail=f"Unknown built-in plugin: {plugin_name!r}",
         )
     return descriptor
+
+
+@router.get("/schema", response_model=PipelineSchemaResponse)
+async def get_pipeline_schema(
+    _user: User = CURRENT_USER_DEP,
+) -> PipelineSchemaResponse:
+    """Return API-enforced JSON Schemas for pipeline settings and plugin entries."""
+    return PipelineSchemaResponse(
+        pipeline_settings_schema=build_api_pipeline_settings_schema(),
+        plugin_entry_schema=build_api_plugin_entry_schema(),
+    )

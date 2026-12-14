@@ -1060,3 +1060,69 @@ async def test_newly_registered_builtin_plugin_auto_discovers_and_validates(
         resolve_api_pipeline_config(
             overrides={"plugins": [{"name": "zero_config_marker", "config": {"unexpected": True}}]}
         )
+
+
+# ── Pipeline Schema discovery endpoint ──
+
+
+@pytest.mark.asyncio
+async def test_pipeline_schema_endpoint_requires_auth() -> None:
+    app = FastAPI()
+    app.include_router(api_router)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.get("/api/v1/pipeline/schema")
+        assert resp.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_pipeline_schema_endpoint_enforces_api_caps_and_omits_target(
+    db_session: AsyncSession,
+    api_users: tuple[User, User],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, _ = api_users
+    app = _build_app(db_session, owner)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.get("/api/v1/pipeline/schema")
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+
+        settings_schema = body["pipeline_settings_schema"]
+        assert settings_schema["type"] == "object"
+        assert settings_schema["additionalProperties"] is False
+        s_props = settings_schema["properties"]
+        assert s_props["max_revision_rounds"]["minimum"] == 0
+        assert s_props["max_revision_rounds"]["maximum"] == 5
+        assert s_props["max_revision_iterations"]["minimum"] == 1
+        assert s_props["max_revision_iterations"]["maximum"] == 5
+        assert s_props["feedback_timeout_seconds"]["minimum"] == 10
+        assert s_props["feedback_timeout_seconds"]["maximum"] == 7200
+        assert s_props["on_feedback_timeout"]["enum"] == ["continue", "finish", "cancel"]
+        for prop in s_props.values():
+            assert prop["description"]
+
+        entry_schema = body["plugin_entry_schema"]
+        assert entry_schema["type"] == "object"
+        assert entry_schema["additionalProperties"] is False
+        e_props = entry_schema["properties"]
+        assert "target" not in e_props
+        assert "target" not in entry_schema.get("required", [])
+        assert e_props["name"]["enum"] == ["iteration_summary", "review_agent"]
+        assert entry_schema["required"] == ["name"]
+        for field in ("name", "enabled", "hooks", "on_error", "timeout_seconds", "config"):
+            assert field in e_props
+            assert e_props[field]["description"]
+
+        # Newly registered built-in plugins automatically appear in plugin_entry_schema.
+        class _DynamicPlugin:
+            name = "dynamic_checker"
+            hooks: tuple[HookName, ...] = ("after_report",)
+
+            async def run(self, hook: HookName, ctx: JobContext) -> StageResult:
+                return StageResult(plugin_name=self.name, hook=hook, status="pass")
+
+        monkeypatch.setitem(BUILTIN_PLUGINS, _DynamicPlugin.name, _DynamicPlugin)
+        updated_resp = await client.get("/api/v1/pipeline/schema")
+        assert updated_resp.status_code == 200, updated_resp.text
+        updated_enum = updated_resp.json()["plugin_entry_schema"]["properties"]["name"]["enum"]
+        assert updated_enum == ["dynamic_checker", "iteration_summary", "review_agent"]

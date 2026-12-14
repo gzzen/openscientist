@@ -139,6 +139,90 @@ curl -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
 
 ---
 
+## Discover Pipeline Configuration Schemas
+
+`GET /api/v1/pipeline/schema`
+
+Returns API-enforced JSON Schemas for the top-level `pipeline_config.pipeline` guardrails (`pipeline_settings_schema`, with API maximum caps applied) and `pipeline_config.plugins[]` entry envelope (`plugin_entry_schema`, omitting host-only `target` and enumerating all currently registered built-in plugin names).
+
+```bash
+curl -H "Authorization: Bearer $OPENSCIENTIST_API_KEY" \
+  "$OPENSCIENTIST_URL/pipeline/schema" | jq
+```
+
+### Example Response (`200 OK`)
+
+```json
+{
+  "pipeline_settings_schema": {
+    "type": "object",
+    "title": "PipelineSettings",
+    "additionalProperties": false,
+    "properties": {
+      "max_revision_rounds": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 5,
+        "default": 2,
+        "title": "Max Revision Rounds",
+        "description": "Maximum post-report review/revision rounds."
+      },
+      "max_revision_iterations": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 5,
+        "default": 3,
+        "title": "Max Revision Iterations",
+        "description": "Maximum agent discovery iterations per revision round."
+      },
+      "default_timeout_seconds": {
+        "type": "number",
+        "exclusiveMinimum": 0,
+        "default": 300.0,
+        "title": "Default Timeout Seconds",
+        "description": "Default execution timeout in seconds for plugins without an explicit timeout."
+      },
+      "feedback_timeout_seconds": {
+        "type": "integer",
+        "minimum": 10,
+        "maximum": 7200,
+        "default": 900,
+        "title": "Feedback Timeout Seconds",
+        "description": "Seconds to wait in awaiting_feedback before applying on_feedback_timeout."
+      },
+      "on_feedback_timeout": {
+        "type": "string",
+        "enum": ["continue", "finish", "cancel"],
+        "default": "continue",
+        "title": "On Feedback Timeout",
+        "description": "Action taken when feedback times out ('continue', 'finish', or 'cancel')."
+      }
+    }
+  },
+  "plugin_entry_schema": {
+    "type": "object",
+    "title": "PluginEntryConfig",
+    "additionalProperties": false,
+    "required": ["name"],
+    "properties": {
+      "name": {
+        "type": "string",
+        "enum": ["iteration_summary", "review_agent"],
+        "title": "Name",
+        "description": "Registered plugin name."
+      },
+      "enabled": {"type": "boolean", "default": true, "title": "Enabled", "description": "Whether the plugin is active for this job."},
+      "hooks": {"anyOf": [{"type": "array", "items": {"type": "string", "enum": ["on_job_start", "after_iteration", "before_report", "after_report", "on_job_complete"]}}, {"type": "null"}], "default": null, "title": "Hooks", "description": "Optional lifecycle hook override; defaults to the plugin's declared hooks."},
+      "on_error": {"type": "string", "enum": ["warn", "abort"], "default": "warn", "title": "On Error", "description": "Failure policy when the plugin errors or times out ('warn' or 'abort')."},
+      "timeout_seconds": {"anyOf": [{"type": "number", "exclusiveMinimum": 0}, {"type": "null"}], "default": null, "title": "Timeout Seconds", "description": "Optional per-plugin execution timeout in seconds."},
+      "config": {"type": "object", "additionalProperties": true, "title": "Config", "description": "Plugin-specific configuration dictionary matching the plugin's config_schema."}
+    }
+  }
+}
+```
+
+---
+
 ## Pipeline Profiles & Config Overrides (`POST /api/v1/jobs`)
 
 When creating a job via `POST /api/v1/jobs`, pass `pipeline_profile` and/or `pipeline_config` to control lifecycle plugins (such as `review_agent`) for that job. If both are omitted, the deployment's root `pipeline.toml` is copied into the job directory.

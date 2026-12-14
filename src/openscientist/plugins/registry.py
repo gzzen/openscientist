@@ -44,11 +44,30 @@ class PipelineSettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    max_revision_rounds: int = Field(default=2, ge=0)
-    max_revision_iterations: int = Field(default=3, ge=1)
-    default_timeout_seconds: float = Field(default=300.0, gt=0)
-    feedback_timeout_seconds: int = Field(default=900, ge=10)
-    on_feedback_timeout: FeedbackTimeoutPolicy = "continue"
+    max_revision_rounds: int = Field(
+        default=2,
+        ge=0,
+        description="Maximum post-report review/revision rounds.",
+    )
+    max_revision_iterations: int = Field(
+        default=3,
+        ge=1,
+        description="Maximum agent discovery iterations per revision round.",
+    )
+    default_timeout_seconds: float = Field(
+        default=300.0,
+        gt=0,
+        description="Default execution timeout in seconds for plugins without an explicit timeout.",
+    )
+    feedback_timeout_seconds: int = Field(
+        default=900,
+        ge=10,
+        description="Seconds to wait in awaiting_feedback before applying on_feedback_timeout.",
+    )
+    on_feedback_timeout: FeedbackTimeoutPolicy = Field(
+        default="continue",
+        description="Action taken when feedback times out ('continue', 'finish', or 'cancel').",
+    )
 
 
 class PluginEntryConfig(BaseModel):
@@ -56,13 +75,29 @@ class PluginEntryConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: str
-    enabled: bool = True
-    target: str | None = None
-    hooks: list[HookName] | None = None
-    on_error: OnErrorPolicy = "warn"
-    timeout_seconds: float | None = Field(default=None, gt=0)
-    config: dict[str, Any] = Field(default_factory=dict)
+    name: str = Field(..., description="Registered plugin name.")
+    enabled: bool = Field(default=True, description="Whether the plugin is active for this job.")
+    target: str | None = Field(
+        default=None,
+        description="Host-side Python import path ('module.path:Attribute'); disallowed via API.",
+    )
+    hooks: list[HookName] | None = Field(
+        default=None,
+        description="Optional lifecycle hook override; defaults to the plugin's declared hooks.",
+    )
+    on_error: OnErrorPolicy = Field(
+        default="warn",
+        description="Failure policy when the plugin errors or times out ('warn' or 'abort').",
+    )
+    timeout_seconds: float | None = Field(
+        default=None,
+        gt=0,
+        description="Optional per-plugin execution timeout in seconds.",
+    )
+    config: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Plugin-specific configuration dictionary matching the plugin's config_schema.",
+    )
 
     @field_validator("name")
     @classmethod

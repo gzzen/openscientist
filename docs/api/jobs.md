@@ -23,7 +23,7 @@ Accepts either `application/json` (literature/computational jobs) or `multipart/
 | `pdb_code` | `string \| null` | `null` | Optional PDB ID (max 10 chars) |
 | `space_group` | `string \| null` | `null` | Optional crystal space group (max 50 chars) |
 | `pipeline_profile` *(new)* | `"stock" \| "review" \| "strict_review" \| "interactive" \| "interactive_review" \| null` | `null` | Named lifecycle pipeline preset (discoverable via `GET /api/v1/pipeline/profiles`; see [pipeline.md](pipeline.md)) |
-| `pipeline_config` *(new)* | `object \| null` | `null` | Validated pipeline/plugin overrides (JSON string in multipart forms; built-in plugin schemas discoverable via `GET /api/v1/pipeline/plugins`) |
+| `pipeline_config` *(new)* | `object \| null` | `null` | Validated pipeline/plugin overrides (JSON string in multipart forms; schemas discoverable via `GET /api/v1/pipeline/schema` and `GET /api/v1/pipeline/plugins`) |
 | `data_files` | `file[]` | `[]` | Uploaded files (multipart only; also accepts `data_files[]`) |
 
 ### Example: JSON with Pipeline Profile & Model Override

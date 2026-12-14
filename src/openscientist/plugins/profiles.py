@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import inspect
 import json
 import math
@@ -268,6 +269,23 @@ def list_builtin_profile_descriptors(
     """Return descriptors for all registered built-in profiles in declaration order."""
     profile_map = BUILTIN_PROFILES if profiles is None else profiles
     return [_build_profile_descriptor(name, factory) for name, factory in profile_map.items()]
+
+
+def build_api_pipeline_settings_schema() -> dict[str, Any]:
+    """Build an API-safe JSON Schema for ``pipeline_config.pipeline`` with API caps applied."""
+    schema: dict[str, Any] = copy.deepcopy(PipelineSettings.model_json_schema())
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        caps = {
+            "max_revision_rounds": API_MAX_REVISION_ROUNDS,
+            "max_revision_iterations": API_MAX_REVISION_ITERATIONS,
+            "feedback_timeout_seconds": API_MAX_FEEDBACK_TIMEOUT_SECONDS,
+        }
+        for field_name, cap in caps.items():
+            field_schema = properties.get(field_name)
+            if isinstance(field_schema, dict):
+                field_schema["maximum"] = cap
+    return schema
 
 
 def _validate_api_config(config: PipelineConfig) -> PipelineConfig:

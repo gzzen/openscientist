@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from openscientist.plugins.builtin import BUILTIN_PLUGINS
 from openscientist.plugins.builtin._llm_client import LLM_API_FORBIDDEN_CONFIG_KEYS
 from openscientist.plugins.contracts import HookName
+from openscientist.plugins.registry import PluginEntryConfig
 
 DEFAULT_API_FORBIDDEN_PLUGIN_CONFIG_KEYS: frozenset[str] = LLM_API_FORBIDDEN_CONFIG_KEYS
 
@@ -74,6 +75,20 @@ def build_api_config_schema(
         else:
             schema.pop("required", None)
 
+    return schema
+
+
+def build_api_plugin_entry_schema(
+    builtins: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build an API-safe JSON Schema for a ``pipeline_config.plugins[]`` entry."""
+    builtin_map = BUILTIN_PLUGINS if builtins is None else builtins
+    schema = build_api_config_schema(PluginEntryConfig, forbidden_keys=("target",))
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        name_prop = properties.get("name")
+        if isinstance(name_prop, dict):
+            name_prop["enum"] = sorted(builtin_map)
     return schema
 
 
